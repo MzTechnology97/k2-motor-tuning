@@ -2,50 +2,126 @@
 
 Accelerometer-based tuning of the closed-loop X/Y motors of the Creality K2 Pro
 running [K2-OpenHost](https://mztechnology97.github.io/K2-OpenHost/) (Kalico on
-an external host).
+an external host), and a search for the printer's usable maximum velocity,
+acceleration and square corner velocity.
 
-> **Status: planning. Nothing here can be installed or used yet.**
+> **Status: early development. Nothing here has run on a printer yet.**
+>
+> | Part | State |
+> |---|---|
+> | Measurement (`MOTOR_TUNING_MEASURE`) | written, tested offline on synthetic data only |
+> | Limit search (`MOTOR_TUNING_LIMITS`) | written, tested offline on synthetic data only |
+> | Installer and update manager entry | written, tested against a fake Kalico tree |
+> | Parameter backup, restore, A/B comparison, tuning | **not available**: waits for the motor parameter API in Kalico |
+> | Mainsail panel | later |
 
 ## What it is meant to do
 
 The K2's X, Y and extruder motors are closed-loop servo steppers: each one has
 its own controller with its own firmware and parameters (position, speed and
 current loops, observer, protection thresholds). Kalico's `motor_control`
-module already talks to those controllers. This tool builds on it:
+module talks to those controllers. This tool builds on it:
 
-1. **Measure.** Run repeatable moves and record what the printer's own
-   accelerometer sees, together with what the motor controllers report.
-2. **Tune.** Change one controller parameter at a time, within safe bounds, and
-   compare before and after with randomised A/B runs.
-3. **Find the limits.** Step up velocity, acceleration and square corner
-   velocity until the motors' tracking error or the vibration says stop, and
-   report limits with a margin.
-4. **Keep a record.** Save the stock parameters before any change, save each
-   tuned profile per motor, and restore stock with one command.
+1. **Measure.** Run repeatable strokes and reduce what the printer's own
+   accelerometer sees to a few numbers: ringing after acceleration and stop,
+   vibration at constant speed, buzz, hunting at standstill. Report how
+   repeatable they are.
+2. **Tune** (not yet). Change one controller parameter at a time, within hard
+   bounds, and compare it with the current value in randomised A/B pairs.
+3. **Find the limits.** Step up velocity, acceleration or square corner
+   velocity until a motor fault, the measured acceleration or the vibration
+   says stop, and recommend a setting with a margin.
+4. **Keep a record** (not yet). Save the motors' values before any change,
+   write kept values into the `[motor_control]` configuration after a backup
+   of that file, and restore with one command.
 
-It will be a Kalico plugin installed next to Kalico, not a fork, with G-code
-commands and a panel in Mainsail. The approach to measuring and verifying with
-the accelerometer follows
+How and why: [docs/DESIGN.md](docs/DESIGN.md).
+
+It is a Kalico plugin installed next to Kalico, not a fork. The way it
+measures and verifies with the accelerometer follows
 [klipper-phase-correction](https://github.com/tetsu97/klipper-phase-correction),
 which does it for Trinamic drivers; that plugin cannot run on the K2's motor
 controllers.
 
-## Rules it will follow
-
-- No parameter is written before the stock values are saved.
-- Calibration tables and the limits that protect the driver are never written.
-- Nothing runs while a print is running or paused.
-- Every measurement states what it measured and how repeatable it was.
-
-## Requirements (expected)
+## Requirements
 
 - Creality K2 Pro on K2-OpenHost with the Kalico fork
-  [kalico-k2pro](https://github.com/MzTechnology97/kalico-k2pro).
-- The nozzle accelerometer the printer already has.
+  [kalico-k2pro](https://github.com/MzTechnology97/kalico-k2pro):
+  `[motor_control]`, `[resonance_tester]` with the nozzle accelerometer,
+  CoreXY kinematics.
+- numpy in Kalico's Python environment (already there for input shaping).
 
-Experienced users only, at your own risk: wrong motor parameters can damage
-the printer. Read the K2-OpenHost
+## Install
+
+```bash
+cd ~ && git clone https://github.com/MzTechnology97/k2-motor-tuning.git
+./k2-motor-tuning/install.sh
+```
+
+`install.sh` links `k2_motor_tuning/` into `~/klipper/klippy/plugins/`, never
+replaces anything that is not its own link, and adds
+`[update_manager k2_motor_tuning]` to `moonraker.conf` after saving a copy of
+it. It restarts nothing. Then, while the printer is idle, add to the printer
+configuration:
+
+```ini
+[k2_motor_tuning]
+#z_height: 20          # strokes run at this height, mm
+#margin: 10            # distance kept from the axis limits, mm
+#motor_config_file:    # the file with [motor_control]; found through
+                       # [include] from printer.cfg when not set
+```
+
+and restart Moonraker and Klipper. `install.sh --uninstall` removes the link
+and the entry.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `MOTOR_TUNING_STATUS` | State, where `[motor_control]` lives, stock backups, last report |
+| `MOTOR_TUNING_MEASURE [DIRECTION=x,y,mx,my] [SPEEDS=50,150,300] [ACCEL=10000] [REPEATS=3]` | Strokes at the bed centre on X, Y and each motor's own diagonal (`mx`, `my`); metrics and their spread between repeats |
+| `MOTOR_TUNING_LIMITS TEST=velocity\|accel\|scv [START=] [END=] [ROUNDS=3] [DIRECTION=]` | Steps the value up until a check fails; recommends 85 % of the last passing velocity or acceleration |
+
+`POST /printer/k2_motor_tuning/stop` (through Moonraker, untested) ends a run
+after the current stroke; an emergency stop always works.
+
+Reports are written to `~/printer_data/config/k2_motor_tuning/reports/`
+(JSON and text). Each limit step is on disk before the next one starts.
+
+## Rules it follows
+
+- Every command except the status is refused while a print is running or
+  paused, without homed axes, or while a motor reports a fault or runs hot.
+- Input shaping is off and `minimum_cruise_ratio` is 0 during strokes, as in
+  Kalico's own resonance test; both are restored afterwards.
+- Limit caps: 1000 mm/s path speed, 1200 mm/s at either motor,
+  40000 mm/s², square corner velocity 25 mm/s.
+- When parameter writes arrive: stock values are saved before the first
+  write, writes happen only at standstill and only through Kalico's API,
+  only five parameters within narrow bounds, never to the controllers'
+  flash.
+
+## Not yet verified on hardware
+
+- that the stroke timing lines up with the accelerometer data on the real
+  printer (it does in the offline test with a simulated toolhead);
+- that `mx` and `my` each turn one motor only;
+- the noise floor and the repeatability of each metric;
+- whether the measured acceleration drops before a motor fault in the limit
+  search. The motors' tracking error is not readable, so a limit search can
+  still end in a motor fault, which shuts Kalico down.
+
+Experienced users only, at your own risk: wrong motor parameters and limit
+searches can damage the printer. Read the K2-OpenHost
 [disclaimer](https://mztechnology97.github.io/K2-OpenHost/DISCLAIMER/) first.
+
+## Tests
+
+```bash
+python -m pytest -q          # needs numpy and pytest
+bash tests/test_install.sh   # as a normal user
+```
 
 ## License
 

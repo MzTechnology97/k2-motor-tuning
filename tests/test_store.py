@@ -75,6 +75,11 @@ def test_update_config_saves_a_copy_first(tmp_path):
     assert b"y_controller_spd_loop_pid_param_kp: 0.0352\r\n" in \
         cfg.read_bytes()
     assert not [p for p in os.listdir(tmp_path) if p.endswith(".tmp")]
+    # a second edit in the same second keeps the first copy
+    second = store.update_config(
+        str(cfg), "motor_control", {"y_controller_spd_loop_pid_param_kp": 0.04},
+        str(tmp_path / "backups"), when=0)
+    assert second != backup and os.path.exists(backup)
 
 
 def test_stock_is_never_replaced(tmp_path):
@@ -86,6 +91,7 @@ def test_stock_is_never_replaced(tmp_path):
     assert stock["params"] == params and stock["motor"] == "x"
     b = store.save_backup(str(tmp_path), "x", params, when=0)
     assert store.read_json(b, "backup")["params"] == params
+    assert store.save_backup(str(tmp_path), "x", params, when=0) != b
     p = store.save_profile(str(tmp_path), "y", params, shaper={"x": 70})
     assert store.read_json(p, "profile")["shaper"] == {"x": 70}
     with pytest.raises(ValueError):

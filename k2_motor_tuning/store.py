@@ -21,6 +21,17 @@ def stamp(t=None):
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(t))
 
 
+def _unique(path):
+    """path, or path with -1, -2... before the extension if it exists: a
+    copy is never overwritten by a later one of the same second."""
+    base, ext = os.path.splitext(path)
+    n = 0
+    while os.path.exists(path):
+        n += 1
+        path = "%s-%d%s" % (base, n, ext)
+    return path
+
+
 def write_json(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -56,8 +67,8 @@ def save_stock(data_dir, motor, params, note="", when=None):
 
 def save_backup(data_dir, motor, params, note="", when=None):
     """The values at the start of a run."""
-    path = os.path.join(data_dir, "backups",
-                        "backup-%s-%s.json" % (motor, stamp(when)))
+    path = _unique(os.path.join(data_dir, "backups",
+                                "backup-%s-%s.json" % (motor, stamp(when))))
     write_json(path, _params_file("backup", motor, params, note, when))
     return path
 
@@ -138,8 +149,8 @@ def update_config(path, section, values, backup_dir, when=None):
         text = f.read()
     new = set_section_values(text, section, values)
     os.makedirs(backup_dir, exist_ok=True)
-    backup = os.path.join(backup_dir, "%s.%s.bak"
-                          % (os.path.basename(path), stamp(when)))
+    backup = _unique(os.path.join(backup_dir, "%s.%s.bak"
+                                  % (os.path.basename(path), stamp(when))))
     shutil.copy2(path, backup)
     tmp = path + ".k2mt.tmp"
     with open(tmp, "w", newline="") as f:

@@ -1,0 +1,376 @@
+# Design
+
+Status: **draft for review, nothing is implemented and nothing was run on a
+printer.** Numbers marked *(estimate)* are computed or assumed and have to be
+measured on the printer before anyone relies on them.
+
+This tool tunes the closed-loop X/Y motors of a Creality K2 Pro on
+K2-OpenHost with the printer's own accelerometer, then looks for the usable
+maximum velocity, acceleration and square corner velocity. It is a Kalico
+plugin. The way it measures and verifies (accelerometer, randomised A/B
+pairs, a report per run) follows
+[klipper-phase-correction](https://github.com/tetsu97/klipper-phase-correction);
+what it changes is different, because the K2's motors are not Trinamic
+steppers.
+
+## 1. What the motors are, and what follows from it
+
+X and Y are servo steppers. Each has its own controller: an encoder, a
+position loop, a speed loop, a current loop and an observer, running its own
+firmware. Kalico sends step and direction pulses and talks to the controllers
+over RS-485 through its `motor_control` module. The facts below come from a
+static analysis of the controller firmware; none was confirmed by a live
+experiment yet.
+
+| Fact | Consequence for the tool |
+|---|---|
+| The firmware accepts any value for any parameter. | Every bound lives in the tool, and the tool refuses anything outside its own table. |
+| A parameter write switches the motor's power stage off, re-initialises the controller and switches it on again. | Writes happen only at standstill, never in a print. The motor may settle by up to 0.1 mm while it is off *(estimate)*, so the axes are homed again after writes. |
+| A write to the controller's flash also stores other values that happen to be in its RAM. | The tool never writes flash. Tuned values live in RAM and in Kalico's configuration, which Kalico re-applies at every start. A power cycle or a Kalico restart puts the motors back on the configured values. |
+| The position error the controller sees is not readable, and its telemetry is slow (one value per request, roughly 100 to 250 per second in total *(estimate)*). | The accelerometer is the instrument. Telemetry is used only for slow quantities: current at constant acceleration, supply voltage, temperature. |
+| A motor fault on X or Y (tracking error above 0.3 rad = 1.9 mm of belt for 0.1 s, over-speed, over-current) makes Kalico shut down. | The limit search has to stop *before* a fault. A fault ends the run and needs a firmware restart. |
+| The feedback loops are soft (speed loop around 30 Hz *(estimate)*), in the same band as the frame resonances. | A gain change moves what input shaping sees. Input shaper calibration has to be repeated after tuning, and a profile is only valid together with its shaper settings. |
+| The extruder motor has different hardware, no tracking protection and sits behind another bus. | Out of scope. X and Y only. |
+
+Motor naming: "motor x" is the controller Kalico calls `x` (bus address
+0x81), driven by `stepper_x`; "motor y" is `y` (0x82), driven by `stepper_y`.
+On this CoreXY machine motor x alone moves the toolhead along the (+1, +1)
+diagonal and motor y alone along (+1, −1). A move along X or Y turns both.
+This mapping follows from the configuration; the first hardware session
+checks it.
+
+## 2. What is measured
+
+### 2.1 Moves
+
+One measurement is a **stroke**: a single straight move from rest to rest at a
+set speed and acceleration, followed by a short dwell. Strokes run around the
+bed centre at a fixed height (20 mm by default), forwards and back.
+
+Four directions: X, Y, the motor-x diagonal and the motor-y diagonal. Motor
+parameters are tuned on that motor's diagonal, where the accelerometer sees
+one controller and nothing else turns. X and Y strokes are used to verify the
+result, because that is how the printer prints.
+
+Default strokes for tuning, per block: 50, 150 and 300 mm/s at 10000 mm/s²,
+each forwards and back (six strokes, about 8 s *(estimate)*). The stroke is
+long enough for 0.45 s of constant speed where the bed allows it, and at
+least 0.22 s; a speed that does not fit is skipped and reported as skipped.
+Speed and acceleration never exceed the printer's configured `max_velocity`
+and `max_accel`. On a diagonal the turning motor runs at 1.41 times the path
+speed.
+
+During strokes input shaping is switched off and `minimum_cruise_ratio` is 0,
+the way Kalico's own resonance test does it, and both are restored afterwards
+even if the run fails. Without the shaper the accelerometer sees the axis as
+it is; with it, most of what a gain change does would be hidden. Heaters and
+fans are not touched.
+
+### 2.2 The accelerometer
+
+The nozzle board's LIS2DW, read through Kalico's own driver and
+`start_internal_client()`, the same path `SHAPER_CALIBRATE` uses: 1600
+samples per second, three axes, time-stamped in print time. The chip is taken
+from `[resonance_tester]`.
+
+### 2.3 What a stroke is reduced to
+
+The commanded move is a trapezoid, so the times at which the acceleration
+changes are known. The samples are cut into four windows in which the
+commanded acceleration is constant, so nothing has to be subtracted and the
+exact time alignment does not matter. Each window starts 10 ms after the
+commanded change.
+
+| Window | When | What it shows |
+|---|---|---|
+| after acceleration | first 0.2 s of constant speed | how the axis rings after the acceleration ends |
+| cruise | the rest of the constant-speed part | vibration at constant speed (motor ripple, loop noise) |
+| after stop | first 0.2 s after the move ends | how the axis rings after the stop |
+| rest | the 0.3 s after that | whether the motor hunts or buzzes at standstill |
+
+Per window: remove the linear trend, apply a Hann window, take the spectrum
+of the two in-plane axes. From that:
+
+| Metric | Definition | Used for |
+|---|---|---|
+| `settle_um` | RMS displacement in 20 to 200 Hz (acceleration divided by (2πf)²), X and Y combined, over the two "after" windows | the main number for the loop gains: less ringing is better |
+| `cruise_um` | the same in the cruise window | motor ripple at constant speed |
+| `rest_um` | the same in the rest window | hunting at standstill: the first sign of a gain that is too high |
+| `hf` | RMS acceleration in 200 to 600 Hz over cruise and rest, in mm/s² | buzz and current-loop noise |
+| `ring_hz` | frequency of the largest peak after the stop | reported, not a decision: shows whether a resonance moved |
+| `accel_ratio` | mean measured acceleration in the second half of the acceleration phase, divided by the commanded one, relative to the same number on a gentle reference stroke | limit search only: below 1 the motor no longer delivers the acceleration |
+
+X and Y are combined as a magnitude, so the result does not depend on how the
+accelerometer is turned around the vertical axis. Z is recorded but not used
+for decisions.
+
+Displacement in µm, not acceleration, because ringing on a print is a
+position error. The price is a noise floor that grows towards low
+frequencies: about 0.2 to 0.4 µm for this chip from 20 Hz up *(estimate)*.
+The rest window measures the real floor on every stroke, and a metric that is
+below twice that floor is reported as "at the noise floor", where neither an
+improvement nor a worsening is real.
+
+A **block** is one set of strokes on one direction. Its value for a metric is
+the RMS over its strokes; the per-speed values are kept in the report.
+
+Each sample set is checked before it is used: no gaps, the expected sample
+rate, no clipping, all windows inside the capture. A stroke that fails is
+dropped and named; a block with fewer than two thirds of its strokes fails the
+run.
+
+### 2.4 Repeatability
+
+`MOTOR_TUNING_MEASURE` runs the block several times without changing anything
+and reports, per metric, the mean and the spread between blocks (coefficient
+of variation). That is the baseline signature of the printer and the answer to
+"how small a change can this printer show". It needs no parameter write.
+
+Once parameter writes are possible, the same is done with a write of the
+*unchanged* value between blocks (an A/A run). It shows how much a write and
+the homing after it disturb the result by themselves.
+
+## 3. How one parameter change is compared
+
+A candidate (B) is compared with the current values (A) in **pairs**. A pair
+is two blocks, one with A and one with B, in random order; each switch is a
+parameter write, a read-back check and a homing of X and Y. Random order
+inside the pair keeps a drift (motors warming up) from looking like an effect.
+
+Per pair and metric the tool takes ln(B / A). Over the pairs it reports the
+geometric mean change and its 95 % confidence interval (Student t), the same
+statistics klipper-phase-correction uses for its ON/OFF pairs.
+
+Five pairs by default (3 to 10). With five, a change has to be about 1.2
+times the pair-to-pair spread to be seen.
+
+Verdict per metric:
+
+- **better**: the whole interval is below zero and the change is at least −5 %;
+- **worse**: the whole interval is above zero and the change is at least +5 %;
+- **no clear change**: everything else, including any metric at the noise floor.
+
+A candidate is **kept** only if its target metric is better and no other
+metric is worse, no guard stopped the run (section 6) and the motor
+temperature stayed in bounds. In every other case the tool writes A back. A
+tie goes to the current values.
+
+One comparison takes about 1.5 minutes of strokes plus up to ten writes and homings,
+about 4 minutes in total *(estimate; write and homing times are not measured
+yet)*. If the first hardware session shows that a write does not move the
+axis, homing once per comparison is enough and this drops to about 2 minutes.
+
+`MOTOR_TUNING_VERIFY` is the same comparison between two whole profiles,
+normally the saved stock values against the tuned ones, on all four
+directions.
+
+## 4. Order of tuning, and bounds
+
+One parameter at a time, one motor at a time, in this order. For each
+parameter: try one step up; if it is kept, continue in that direction; if
+not, try one step down; stop at the first step that is not kept. At most
+three kept steps per parameter in one run.
+
+| # | Parameter (firmware id) | Kalico key | Today (X = Y) | Hard bounds | Step | Target metric |
+|---|---|---|---|---|---|---|
+| 1 | speed loop kp (86) | `controller_spd_loop_pid_param_kp` | 0.032 | 0.015 to 0.06 | ×1.10 | `settle_um` |
+| 2 | speed loop ki (87) | `controller_spd_loop_pid_param_ki` | 5.5 | 2 to 12 | ×1.10 | `settle_um` |
+| 3 | position loop kp (70) | `controller_pos_loop_pid_param_kp` | 300 | 150 to 450 | ×1.10 | `settle_um` |
+| 4 | plant gain scale b0k (116) | `controller_leso_param_b0k` | 1.0 | 0.5 to 2.0 | ×1.10 | `settle_um` |
+| 5 | phase-current filter corner (130) | `controller_cur_filter_param_fc` | 8000 Hz | 3000 to 10000 | 1000 Hz | `hf` |
+| opt | disturbance compensation z3k (118) | `controller_leso_param_z3k` | 0 | 0 to 1 | +0.2 | `settle_um`; only with `EXPERIMENTAL=1` |
+
+The bounds are narrow on purpose and sit around today's values; they are a
+first proposal from the firmware analysis, not limits the firmware knows.
+The values of the K2 Plus are never used: different motors and mechanics.
+
+If the Kalico API offers motor telemetry, step 4 is replaced by a
+measurement: the motor current at constant acceleration gives the real plant
+gain, and b0k is set from it and then confirmed with one comparison.
+
+Everything else is refused by the tool, whatever the API would allow:
+
+- protection: enable flag, current, speed and temperature limits, and in this
+  version also the tracking error limit and time;
+- current measurement scale, supply voltage, motor R, L and Ke;
+- calibration results, phase order, direction, step subdivision;
+- PWM and task periods, pulse counter settings, flash keys and versions;
+- current loop gains, anti-windup, nonlinear gain, field weakening, observer
+  poles, idle ("zazen") factors: possible later, each needs its own reasoning;
+- every flash command, the factory reset, the protection disable, reboot.
+
+After a tuning run the report says that input shaping must be calibrated
+again, and the saved profile records the shaper settings it was verified with.
+
+## 5. Finding the limits
+
+`MOTOR_TUNING_LIMITS TEST=velocity|accel|scv`. No parameter is written; the
+tool only moves and measures. Each step is three strokes forwards and back on
+each of the four directions.
+
+| Test | Fixed | Stepped | Hard cap |
+|---|---|---|---|
+| velocity | acceleration as configured | path speed from 300 mm/s in steps of 50 | 1000 mm/s path and 1200 mm/s at any single motor (188 rad/s, 60 % of the controller's over-speed trip) |
+| acceleration | 300 mm/s | from 5000 mm/s² in steps of 2500 | 40000 mm/s² |
+| square corner velocity | 150 mm/s, acceleration as configured, a 90° corner | from 5 mm/s in steps of 2.5 | 25 mm/s |
+
+The diagonals decide the velocity limit: at 800 mm/s path speed one motor
+runs at 1131 mm/s, above the speed where the controller starts weakening the
+field (764 mm/s *(estimate)*).
+
+A step **passes** when all of these hold; the first step that does not pass
+ends the test:
+
+1. Kalico's `motor_control` status shows no fault, no warning and no stall
+   event on X or Y, and the motors are ready.
+2. `accel_ratio` is at least 0.90: the toolhead still gets the commanded
+   acceleration up to the end of the ramp.
+3. `rest_um` and `settle_um` are below three times their value at the first
+   step.
+4. The accelerometer did not clip and lost no samples.
+5. Motor controller temperatures are below 90 °C (the controller warns at
+   115 °C).
+6. With telemetry from the API: the supply voltage stays above 21 V and the
+   current feedback still follows its reference.
+
+The result is the last passing step, and the recommended setting is 85 % of
+it. For square corner velocity there is no hard limit: the report gives the
+corner ringing per step and recommends the highest value whose ringing is no
+more than 25 % above the ringing at 5 mm/s.
+
+What this cannot do: the controller's tracking error is not readable, so the
+distance to its 1.9 mm trip is not known. `accel_ratio` is my substitute and
+it is unproven. The first hardware runs use small ranges to see whether it
+moves before anything else does. If the search does trip a fault, Kalico
+shuts down, the report up to the last finished step is already on disk, and
+the next start says the run was interrupted.
+
+## 6. Safety rules
+
+1. **Stock backup first.** Before the first write to a motor the tool reads
+   every parameter the API can read and saves it as `stock-<motor>.json`.
+   That file is never overwritten. Each later run saves its own
+   `backup-<motor>-<time>.json` first. No backup, no write.
+2. **Restore.** `MOTOR_TUNING_RESTORE [MOTOR=] [FROM=stock|<file>]` writes
+   the saved values of the tunable parameters back, checks each by reading it
+   again and reports any that differ. A failed run restores the values it
+   started with by itself.
+3. **RAM only.** No flash write, ever. Kalico's start-up pass re-applies the
+   values from its configuration, so a restart is always a way back.
+4. **Standstill only.** A write waits for all moves to finish and for the
+   toolhead to be at rest; it is refused while anything is queued.
+5. **Home again.** X and Y are homed after writes, before the next stroke.
+6. **Not during a print.** Every command except the status is refused while
+   `print_stats` says printing or paused or the virtual SD card is active.
+   There is no override.
+7. **Hard bounds.** A write is refused unless the parameter is in the table
+   of section 4, the value is inside its bounds and within three steps of the
+   value the run started with. The API's own bounds apply on top.
+8. **Read back.** A write counts only when the value read back equals the
+   value written. A mismatch stops the run and restores.
+9. **Stop.** A stop request (a webhook, later a button in the panel) ends the
+   run after the current stroke and restores. An emergency stop works as
+   always.
+10. **Preconditions for moving.** All axes homed, the configured limits
+    respected, strokes at least 10 mm inside the axis limits. The tool knows
+    the axis limits and nothing else: the bed has to be clear.
+
+## 7. What depends on the Kalico parameter API
+
+The motor parameters are reached only through the API that is being added to
+Kalico (`feat/k2-motor-param-api`, contract `docs/K2_MOTOR_PARAM_API.md`).
+The tool never talks to the bus. On 2026-12-19 that document does not exist
+yet and no pull request is open, so this part is blocked.
+
+| Needs the API | Works without it |
+|---|---|
+| stock backup and restore | plugin loading, status, guards |
+| every comparison of a parameter change, the tuning run, the profile verification | stroke planning, accelerometer capture, reduction to the metrics, statistics |
+| the A/A run with writes | `MOTOR_TUNING_MEASURE`: signature and repeatability |
+| telemetry checks in the limit search, b0k from the motor current | `MOTOR_TUNING_LIMITS` with the accelerometer and Kalico's fault status |
+
+What the tool needs from the API, callable from Python inside Kalico:
+
+- read all readable parameters of one motor, with id, type and value;
+- write one parameter at runtime with the read-back result;
+- a refusal as a normal command error, with the reason;
+- whether a write leaves X and Y unhomed (then the tool homes after every
+  write, whatever the hardware test says);
+- how a tuned value becomes permanent in Kalico's configuration. Until that
+  is defined the report prints the `[motor_control]` lines to add by hand;
+- optional: telemetry samples (current reference and feedback, supply
+  voltage) and the controller firmware versions.
+
+All of it goes through one small module (`params.py`), the only one that
+knows the API.
+
+## 8. Layout, install, update
+
+```
+k2_motor_tuning/         the plugin, linked into Kalico's klippy/plugins/
+  __init__.py            load_config, G-code commands, status, guards
+  strokes.py             stroke geometry and the trapezoid's phase times
+  analysis.py            windows, spectra, metrics (numpy)
+  stats.py               paired comparison, verdicts
+  bounds.py              the parameter table and its checks
+  store.py               backup, profile and report files
+  report.py              the text report
+  params.py              the Kalico parameter API (added when the API exists)
+tests/                   unit tests on synthetic and recorded samples
+install.sh               link the plugin, add the update manager entry
+moonraker-update.conf    the entry, for reference
+docs/
+.github/workflows/       tests and linter
+```
+
+- **Loading.** Kalico loads every module in `klippy/plugins/`. The printer
+  configuration gets a `[k2_motor_tuning]` section; without it nothing is
+  loaded. The plugin needs `[motor_control]`, `[resonance_tester]` with an
+  accelerometer, CoreXY kinematics and numpy in Kalico's environment (it is
+  there already). No other package is installed.
+- **Install.** Clone the repository in the home directory and run
+  `install.sh`. It makes one symlink in `klippy/plugins/`, refuses to replace
+  anything that is not its own link, and adds
+  `[update_manager k2_motor_tuning]` to `moonraker.conf` between marker
+  comments after saving a copy. It restarts nothing; it says what to restart
+  and that this must wait for an idle printer. `install.sh --uninstall`
+  removes both.
+- **Update.** Through Moonraker's update manager, like the other plugins.
+- **Files on the printer.** `~/printer_data/config/k2_motor_tuning/`:
+  `stock-*.json`, `backup-*.json`, `profile-*.json`, `reports/`. All JSON
+  with a format number, written to a temporary file and renamed.
+- **Reports.** Every run writes one JSON report (conditions, per-stroke
+  metrics, statistics, verdicts, what was skipped and why) and a short text
+  version of it. The console shows the summary.
+
+Commands: `MOTOR_TUNING_STATUS`, `MOTOR_TUNING_MEASURE`,
+`MOTOR_TUNING_LIMITS`, and with the API `MOTOR_TUNING_BACKUP`,
+`MOTOR_TUNING_RESTORE`, `MOTOR_TUNING_COMPARE`, `MOTOR_TUNING_CALIBRATE`,
+`MOTOR_TUNING_VERIFY`.
+
+Later, not in this version: a Mainsail panel (progress, reports, buttons).
+The plugin's status object carries everything such a panel needs, so it can
+be added without touching the measurement code.
+
+## 9. Open choices
+
+1. **Per motor or both together.** Proposed: each motor on its own diagonal,
+   then X and Y to verify. The alternative keeps X and Y on the same values
+   and tunes on X and Y strokes: half the time, but the accelerometer then
+   sees two controllers at once.
+2. **Stroke envelope.** Proposed for tuning: 50, 150, 300 mm/s at
+   10000 mm/s². Proposed caps for the limit search: 1000 mm/s path,
+   1200 mm/s per motor, 40000 mm/s², square corner velocity 25 mm/s.
+3. **Parameters of the first version.** Proposed: the five of section 4, z3k
+   only on request, nothing else.
+4. **Making a result permanent.** Proposed for now: the tool prints the
+   `[motor_control]` lines and changes no configuration file itself.
+
+## 10. To be measured in the first hardware sessions
+
+- that motor x turns alone on the (+1, +1) diagonal and motor y on (+1, −1);
+- the real noise floor and the block-to-block spread of each metric;
+- how long a write takes and how far the axis moves during it;
+- whether `accel_ratio` falls before a fault when the acceleration is stepped
+  up in a small range;
+- that a restore brings every value back.

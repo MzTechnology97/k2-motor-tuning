@@ -264,8 +264,10 @@ the next start says the run was interrupted.
    `backup-<motor>-<time>.json` first. No backup, no write.
 2. **Restore.** `MOTOR_TUNING_RESTORE [MOTOR=] [FROM=stock|<file>]` writes
    the saved values of the tunable parameters back, checks each by reading it
-   again and reports any that differ. A failed run restores the values it
-   started with by itself.
+   again and reports any that differ. `FROM=boot` instead uses the API's own
+   restore: every writable parameter back to its `[motor_control]` value or,
+   without one, to the motor's flash value. A failed run restores the values
+   it started with by itself.
 3. **No flash.** No flash write, ever. Candidates are written to the motor's
    RAM. Values a run keeps are also written into the file that holds
    `[motor_control]`, after a dated copy of that file is saved; Kalico's
@@ -291,10 +293,11 @@ the next start says the run was interrupted.
 
 ## 7. What depends on the Kalico parameter API
 
-The motor parameters are reached only through the API that is being added to
-Kalico (`feat/k2-motor-param-api`, contract `docs/K2_MOTOR_PARAM_API.md`).
-The tool never talks to the bus. On 2026-12-19 that document does not exist
-yet and no pull request is open, so this part is blocked.
+The motor parameters are reached only through the API added to Kalico in
+[kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121)
+(`MOTOR_PARAM_*`, contract in its `docs/K2_MOTOR_PARAM_API.md`). The tool
+never talks to the bus. On 2026-12-19 that pull request is open and nothing
+in it has run on a printer.
 
 | Needs the API | Works without it |
 |---|---|
@@ -303,20 +306,30 @@ yet and no pull request is open, so this part is blocked.
 | the A/A run with writes | `MOTOR_TUNING_MEASURE`: signature and repeatability |
 | telemetry checks in the limit search, b0k from the motor current | `MOTOR_TUNING_LIMITS` with the accelerometer and Kalico's fault status |
 
-What the tool needs from the API, callable from Python inside Kalico:
+What the tool uses, from Python inside Kalico (`params.py` is the only
+module that knows it):
 
-- read all readable parameters of one motor, with id, type and value;
-- write one parameter at runtime with the read-back result;
-- a refusal as a normal command error, with the reason;
-- whether a write leaves X and Y unhomed (then the tool homes after every
-  write, whatever the hardware test says);
-- whether a runtime value that differs from the `[motor_control]` target
-  changes Kalico's readiness checks until the file is updated;
-- optional: telemetry samples (current reference and feedback, supply
-  voltage) and the controller firmware versions.
+- `param_dump((motor,))` and the `motor_control.params` status: every
+  parameter of one motor, RAM and flash, and the name table in
+  `motor_control.param_api`, which must report version 1;
+- `param_set((motor,), key, value)`: one RAM write. The API checks its own
+  allow-list and bounds (for the five parameters they equal this tool's),
+  refuses during prints, homing or a fault, waits for standstill, reads the
+  value back and saves a full backup of the axis before its first write
+  after a Kalico start (`motor_params/` next to `printer.cfg`). A refusal is
+  an error with a code, which the tool turns into a command error;
+- `param_restore((motor,))`, for `MOTOR_TUNING_RESTORE FROM=boot`.
 
-All of it goes through one small module (`params.py`), the only one that
-knows the API.
+What the API answers to the open questions:
+
+- a write clears the homed state of X and Y, so the tool homes X and Y
+  (`G28 X Y`, with the printer's own acceleration) after every switch
+  between A and B;
+- a runtime value that differs from `[motor_control]` does not change
+  Kalico's readiness; a Kalico restart writes the `[motor_control]` values
+  back, which is why kept values go into that file;
+- telemetry exists (polled, a few hundred samples per second in total) but
+  this version does not use it.
 
 ## 8. Layout, install, update
 
@@ -331,7 +344,7 @@ k2_motor_tuning/         the plugin, linked into Kalico's klippy/plugins/
   guards.py              print state, homing and motor status checks
   store.py               backup, profile and report files, config file edits
   report.py              the text report
-  params.py              the Kalico parameter API (added when the API exists)
+  params.py              the Kalico parameter API, and nothing else
 tests/                   unit tests on synthetic and recorded samples
 install.sh               link the plugin, add the update manager entry
 moonraker-update.conf    the entry, for reference

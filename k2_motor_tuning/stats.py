@@ -8,6 +8,8 @@
 import math
 
 MIN_CHANGE = 0.05     # a change smaller than 5 % is not called a change
+# metrics where lower is better; ring_hz and accel_ratio are reported only
+JUDGED = ("settle_um", "cruise_um", "rest_um", "hf")
 # two-sided 95 % t quantiles for 1..10 degrees of freedom
 _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262,
         2.228)

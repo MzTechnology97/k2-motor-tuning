@@ -1,17 +1,19 @@
 # K2 motor tuning: accelerometer measurements of the closed-loop X/Y motors
 # of the Creality K2 Pro, as a Kalico plugin. See docs/DESIGN.md.
 #
-# This version measures and searches limits. Writing motor parameters waits
-# for Kalico's motor parameter API.
+# Motor parameters are read and written only through Kalico's motor
+# parameter API (params.py).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import contextlib
 import logging
 import os
+import random
 
 import numpy as np
 
-from . import analysis, guards, limits, report, stats, store, strokes
+from . import (analysis, bounds, guards, limits, params, report, stats,
+               store, strokes)
 
 TRAVEL_SPEED = 150.0
 Z_SPEED = 10.0
@@ -19,6 +21,9 @@ STILL_TIME = 1.0
 PRE_DWELL = 0.5
 SECTION = "motor_control"
 ALL_DIRECTIONS = ("x", "y", "mx", "my")
+TUNE_SPEEDS = (50.0, 150.0, 300.0)
+TUNE_ACCEL = 10000.0
+WRITE_RUNS = ("compare", "calibrate", "verify")
 
 
 class K2MotorTuning:
@@ -52,7 +57,17 @@ class K2MotorTuning:
                  "repeatability"),
                 ("MOTOR_TUNING_LIMITS",
                  "TEST=velocity|accel|scv: step a limit up until a check "
-                 "fails")):
+                 "fails"),
+                ("MOTOR_TUNING_BACKUP", "Save the motors' parameters"),
+                ("MOTOR_TUNING_RESTORE",
+                 "FROM=stock|boot|<backup file>: write saved parameters "
+                 "back"),
+                ("MOTOR_TUNING_COMPARE",
+                 "MOTOR= PARAM= VALUE=: A/B pairs, keep the value if better"),
+                ("MOTOR_TUNING_CALIBRATE",
+                 "MOTOR=: tune the parameters one step at a time"),
+                ("MOTOR_TUNING_VERIFY",
+                 "MOTOR=: compare the stock values with the saved profile")):
             self.gcode.register_command(name, getattr(self, "cmd_" + name),
                                         desc=desc)
         printer.lookup_object("webhooks").register_endpoint(
@@ -75,6 +90,11 @@ class K2MotorTuning:
                 run = store.read_json(self.marker, "running")
                 self.interrupted = ("the %s run started %s did not finish"
                                     % (run["run"], run["created"]))
+                if run["run"] in WRITE_RUNS:
+                    self.interrupted += (
+                        "; motor values it wrote may still be in RAM: "
+                        "MOTOR_TUNING_RESTORE FROM=boot puts the "
+                        "[motor_control] values back")
             except (OSError, ValueError, KeyError) as e:
                 self.interrupted = "unreadable run marker (%s)" % e
             os.remove(self.marker)
@@ -99,7 +119,7 @@ class K2MotorTuning:
     def _error(self, msg):
         return self.printer.command_error("k2_motor_tuning: " + msg)
 
-    def _check_ready(self):
+    def _check_ready(self, homed=True):
         et = self.reactor.monotonic()
         ps = self.printer.lookup_object("print_stats", None)
         sd = self.printer.lookup_object("virtual_sdcard", None)
@@ -107,7 +127,7 @@ class K2MotorTuning:
         reason = guards.busy_reason(
             ps.get_status(et)["state"] if ps is not None else None,
             bool(sd is not None and sd.is_active()),
-            th.get_status(et)["homed_axes"],
+            th.get_status(et)["homed_axes"] if homed else None,
             self.motor_control.get_status(et))
         if self.state != "idle":
             reason = "a %s run is active" % self.state
@@ -130,11 +150,26 @@ class K2MotorTuning:
         return suspend_limits(self.printer, max_accel, max_velocity, False,
                               gcmd)
 
+    def _go_start(self):
+        th = self.printer.lookup_object("toolhead")
+        th.manual_move([None, None, self.z_height], Z_SPEED)
+        th.manual_move(list(self.center), TRAVEL_SPEED)
+
+    def _home_xy(self):
+        # a parameter write un-homes X and Y; home with the printer's own
+        # acceleration, not the test's
+        run = self.gcode.run_script_from_command
+        run("SET_VELOCITY_LIMIT ACCEL=%.1f" % self._accel[0])
+        run("G28 X Y")
+        run("SET_VELOCITY_LIMIT ACCEL=%.1f" % self._accel[1])
+        self._go_start()
+
     @contextlib.contextmanager
     def _run(self, kind, gcmd, max_accel, max_velocity):
         th = self.printer.lookup_object("toolhead")
-        old_scv = th.get_status(self.reactor.monotonic())[
-            "square_corner_velocity"]
+        st = th.get_status(self.reactor.monotonic())
+        old_scv = st["square_corner_velocity"]
+        self._accel = (st["max_accel"], max_accel)
         self.state, self.stop_requested = kind, False
         store.write_json(self.marker, {"format": store.FORMAT,
                                        "kind": "running", "run": kind,
@@ -142,8 +177,7 @@ class K2MotorTuning:
         try:
             with self._suspend_limits(max_accel,
                                       max(max_velocity, TRAVEL_SPEED), gcmd):
-                th.manual_move([None, None, self.z_height], Z_SPEED)
-                th.manual_move(list(self.center), TRAVEL_SPEED)
+                self._go_start()
                 yield
         finally:
             self.gcode.run_script_from_command(
@@ -243,8 +277,11 @@ class K2MotorTuning:
             path = os.path.join(self.data_dir, "stock-%s.json" % motor)
             lines.append("stock backup motor %s: %s" % (
                 motor, path if os.path.exists(path) else "none"))
-        lines.append("motor parameter writes: not available in this "
-                     "version (waiting for Kalico's parameter API)")
+            path = os.path.join(self.data_dir, "profile-%s.json" % motor)
+            lines.append("profile motor %s: %s" % (
+                motor, path if os.path.exists(path) else "none"))
+        lines.append("motor parameter writes: %s" % (params.problem(
+            self.motor_control, self.reactor.monotonic()) or "available"))
         lines.append("accelerometer: %s, centre %.1f, %.1f" % (
             (self.chip_name,) + tuple(self.center)))
         if self.last_report:
@@ -387,6 +424,328 @@ class K2MotorTuning:
         result["complete"] = True
         path, _ = report.write(self.data_dir, result)
         gcmd.respond_info(report.limits_text(result) + "report: %s" % path)
+
+    # -- motor parameters (through params.py only) -------------------------
+    def _api(self, func, *args):
+        try:
+            return func(*args)
+        except self.printer.command_error:
+            raise
+        except Exception as e:     # the API's MotorParamError and refusals
+            raise self._error("motor parameters: %s" % e)
+
+    def _require_api(self):
+        problem = params.problem(self.motor_control, self.reactor.monotonic())
+        if problem:
+            raise self._error(problem)
+
+    def _motors(self, gcmd, single=False):
+        allowed = ("x", "y") if single else ("x", "y", "xy")
+        motors = (gcmd.get("MOTOR") if single
+                  else gcmd.get("MOTOR", "xy")).strip().lower()
+        if motors not in allowed:
+            raise gcmd.error("MOTOR: one of %s" % ", ".join(allowed))
+        return tuple(motors)
+
+    def _backup(self, motor, note):
+        """Read every parameter of a motor and save it: as the stock file
+        the first time, as a dated backup always. -> tunable values"""
+        snap = self._api(params.read, self.motor_control, motor,
+                         self.reactor.monotonic())
+        stock = os.path.join(self.data_dir, "stock-%s.json" % motor)
+        if not os.path.exists(stock):
+            store.save_stock(self.data_dir, motor, snap, note)
+        store.save_backup(self.data_dir, motor, snap, note)
+        return snap["tunable"]
+
+    def _set_values(self, motor, target, current, start):
+        """Write the values of target that differ from current, after
+        checking all of them. -> True if anything was written."""
+        todo = [k for k in bounds.ORDER
+                if k in target and not bounds.same(target[k], current[k])]
+        try:
+            for k in todo:
+                bounds.check_write(motor, k, target[k],
+                                   start.get(k) if start else None, True)
+        except bounds.BoundsError as e:
+            raise self._error(str(e))
+        for k in todo:
+            current[k] = self._api(params.write, self.motor_control, motor,
+                                   k, target[k])
+        return bool(todo)
+
+    def _write_back(self, motor, target, current, start, failed=False):
+        if not failed:
+            if self._set_values(motor, target, current, start):
+                self._home_xy()
+            return
+        try:                       # keep the original error
+            self._set_values(motor, target, current, start)
+        except Exception as e:
+            logging.exception("k2_motor_tuning: write back failed")
+            self.gcode.respond_info(
+                "k2_motor_tuning: could not write motor %s back (%s); run "
+                "MOTOR_TUNING_RESTORE FROM=boot" % (motor, e))
+
+    def _persist(self, motor, values):
+        """Kept values into the file holding [motor_control], after a dated
+        copy of it. -> the copy's path"""
+        return store.update_config(
+            self._motor_config_path(), SECTION,
+            {bounds.cfg_key(motor, k): v for k, v in values.items()},
+            os.path.join(self.data_dir, "config-backups"))
+
+    def _compare(self, gcmd, motor, sides, directions, pairs, start,
+                 current):
+        """A/B pairs in random order. sides: {"a": values, "b": values}."""
+        lo, hi = self._xy_limits()
+        plans = {}
+        for d in directions:
+            plans[d] = strokes.plan_block(d, TUNE_SPEEDS, TUNE_ACCEL,
+                                          self.center, lo, hi, self.margin)
+            if not plans[d][0]:
+                raise self._error("no stroke fits on %s" % d)
+        blocks, order = [], []
+        rng = random.Random()
+        for i in range(pairs):
+            pair = rng.sample(("a", "b"), 2)
+            order.append("".join(pair))
+            for side in pair:
+                gcmd.respond_info("pair %d of %d: %s" % (
+                    i + 1, pairs, "current values" if side == "a"
+                    else "candidate"))
+                if self._set_values(motor, sides[side], current, start):
+                    self._home_xy()
+                for d in directions:
+                    block = self._analyse(*self._capture(plans[d][0]))
+                    block.update(pair=i + 1, side=side, direction=d)
+                    blocks.append(block)
+        return {"order": order, "blocks": blocks,
+                "summary": compare_summary(blocks, directions, pairs)}
+
+    def _verdicts(self, summary):
+        return {k: r["verdict"] for k, r in summary.items()}
+
+    def cmd_MOTOR_TUNING_BACKUP(self, gcmd):
+        self._check_ready(homed=False)
+        self._require_api()
+        for motor in self._motors(gcmd):
+            self._backup(motor, "MOTOR_TUNING_BACKUP")
+            gcmd.respond_info("motor %s saved in %s" % (motor, self.data_dir))
+
+    def cmd_MOTOR_TUNING_RESTORE(self, gcmd):
+        self._check_ready(homed=False)
+        self._require_api()
+        motors = self._motors(gcmd)
+        source = gcmd.get("FROM", "stock")
+        if source == "boot":
+            res = self._api(params.restore_boot, self.motor_control, motors)
+            gcmd.respond_info(
+                "%d values written back to their boot values%s; home X and "
+                "Y (G28 X Y) before moving" % (len(res["writes"]), "".join(
+                    "\nskipped %s %s: %s" % (s["axis"], s["name"], s["reason"])
+                    for s in res.get("skipped", []))))
+            return
+        targets = {}
+        for motor in motors:
+            if source == "stock":
+                path = os.path.join(self.data_dir, "stock-%s.json" % motor)
+                kind = "stock"
+            else:
+                path = os.path.join(self.data_dir, "backups",
+                                    os.path.basename(source))
+                kind = "backup"
+            try:
+                saved = store.read_json(path, kind)
+            except (OSError, ValueError) as e:
+                raise gcmd.error("FROM=%s: %s" % (source, e))
+            if saved["motor"] != motor:
+                raise gcmd.error("%s is a file of motor %s" % (path,
+                                                               saved["motor"]))
+            targets[motor] = saved["params"]["tunable"]
+        for motor, target in targets.items():
+            current = self._backup(motor, "before restore")
+            written = self._set_values(motor, target, current, None)
+            copy = self._persist(motor, target)
+            gcmd.respond_info(
+                "motor %s: %s; [%s] updated, previous file saved as %s" % (
+                    motor, "values written, home X and Y (G28 X Y) before "
+                    "moving" if written else "already at these values",
+                    SECTION, copy))
+
+    def _tuning_args(self, gcmd):
+        self._check_ready()
+        self._require_api()
+        motor = self._motors(gcmd, single=True)[0]
+        pairs = gcmd.get_int("PAIRS", 5, minval=3, maxval=10)
+        return motor, pairs, bool(gcmd.get_int("EXPERIMENTAL", 0))
+
+    def cmd_MOTOR_TUNING_COMPARE(self, gcmd):
+        motor, pairs, experimental = self._tuning_args(gcmd)
+        try:
+            key = bounds.lookup(gcmd.get("PARAM"))
+            start = self._backup(motor, "before compare")
+            value = bounds.check_write(motor, key, gcmd.get_float("VALUE"),
+                                       start[key], experimental)
+        except bounds.BoundsError as e:
+            raise gcmd.error(str(e))
+        d = strokes.MOTOR_DIRECTION[motor]
+        a, b = dict(start), dict(start, **{key: value})
+        current = dict(start)
+        result = {"format": store.FORMAT, "kind": "compare",
+                  "created": store.stamp(), "motor": motor, "param": key,
+                  "from": start[key], "to": value, "pairs": pairs,
+                  "direction": d, "kept": False}
+        with self._run("compare", gcmd, TUNE_ACCEL, max(TUNE_SPEEDS)):
+            try:
+                result.update(self._compare(gcmd, motor, {"a": a, "b": b},
+                                            [d], pairs, start, current))
+            except BaseException:
+                self._write_back(motor, a, current, start, failed=True)
+                raise
+            result["kept"] = stats.keep(
+                self._verdicts(result["summary"][d]),
+                bounds.PARAMS[key]["target"])
+            self._write_back(motor, b if result["kept"] else a, current,
+                             start)
+        if result["kept"]:
+            result["config_backup"] = self._persist(motor, {key: value})
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.compare_text(result) + "report: %s" % path)
+
+    def cmd_MOTOR_TUNING_CALIBRATE(self, gcmd):
+        motor, pairs, experimental = self._tuning_args(gcmd)
+        try:
+            keys = ([bounds.lookup(gcmd.get("PARAM"))]
+                    if gcmd.get("PARAM", None) else
+                    [k for k in bounds.ORDER
+                     if experimental or not bounds.PARAMS[k].get(
+                         "experimental")])
+            for k in keys:
+                if bounds.PARAMS[k].get("experimental") and not experimental:
+                    raise bounds.BoundsError("%s needs EXPERIMENTAL=1" % k)
+        except bounds.BoundsError as e:
+            raise gcmd.error(str(e))
+        start = self._backup(motor, "before calibrate")
+        d = strokes.MOTOR_DIRECTION[motor]
+        best, current = dict(start), dict(start)
+        result = {"format": store.FORMAT, "kind": "calibrate",
+                  "created": store.stamp(), "motor": motor, "pairs": pairs,
+                  "direction": d, "start": start, "steps": [],
+                  "complete": False}
+        with self._run("calibrate", gcmd, TUNE_ACCEL, max(TUNE_SPEEDS)):
+            try:
+                for key in keys:
+                    for sign in (1, -1):
+                        kept = 0
+                        while kept < bounds.MAX_STEPS:
+                            v = bounds.next_value(key, best[key], sign)
+                            try:
+                                bounds.check_write(motor, key, v, start[key],
+                                                   True)
+                            except bounds.BoundsError:
+                                break
+                            cand = dict(best, **{key: v})
+                            cmp = self._compare(gcmd, motor,
+                                                {"a": best, "b": cand}, [d],
+                                                pairs, start, current)
+                            ok = stats.keep(self._verdicts(cmp["summary"][d]),
+                                            bounds.PARAMS[key]["target"])
+                            result["steps"].append({
+                                "param": key, "from": best[key], "to": v,
+                                "kept": ok, "order": cmp["order"],
+                                "summary": cmp["summary"]})
+                            result["best"] = dict(best)
+                            report.write(self.data_dir, result)
+                            gcmd.respond_info("%s %g -> %g: %s" % (
+                                bounds.PARAMS[key]["name"], best[key], v,
+                                "kept" if ok else "not kept"))
+                            if not ok:
+                                break
+                            best, kept = cand, kept + 1
+                        if kept:
+                            break
+            except BaseException:
+                self._write_back(motor, start, current, start, failed=True)
+                raise
+            self._write_back(motor, best, current, start)
+        result.update(best=best, complete=True)
+        changed = {k: v for k, v in best.items()
+                   if not bounds.same(v, start[k])}
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        if changed:
+            result["config_backup"] = self._persist(motor, changed)
+            cf = self.printer.lookup_object("configfile", None)
+            shaper = (cf.get_status(self.reactor.monotonic())["settings"]
+                      .get("input_shaper") if cf is not None else None)
+            store.save_profile(self.data_dir, motor, best, shaper, path)
+            path, _ = report.write(self.data_dir, result)
+        gcmd.respond_info(report.calibrate_text(result) + "report: %s" % path)
+
+    def cmd_MOTOR_TUNING_VERIFY(self, gcmd):
+        motor, pairs, _ = self._tuning_args(gcmd)
+        try:
+            stock = store.read_json(os.path.join(
+                self.data_dir, "stock-%s.json" % motor), "stock")
+            profile = store.read_json(os.path.join(
+                self.data_dir, "profile-%s.json" % motor), "profile")
+        except (OSError, ValueError) as e:
+            raise gcmd.error("needs the stock file and a profile: %s" % e)
+        a, b = stock["params"]["tunable"], profile["values"]
+        start = self._backup(motor, "before verify")
+        current = dict(start)
+        result = {"format": store.FORMAT, "kind": "verify",
+                  "created": store.stamp(), "motor": motor, "pairs": pairs,
+                  "a": a, "b": b}
+        with self._run("verify", gcmd, TUNE_ACCEL, max(TUNE_SPEEDS)):
+            try:
+                result.update(self._compare(gcmd, motor, {"a": a, "b": b},
+                                            list(ALL_DIRECTIONS), pairs, None,
+                                            current))
+            except BaseException:
+                self._write_back(motor, start, current, None, failed=True)
+                raise
+            self._write_back(motor, start, current, None)
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.verify_text(result) + "report: %s" % path)
+
+
+def compare_summary(blocks, dirs, pairs):
+    """Per direction and metric: A and B means, the paired change with its
+    interval and the verdict. Pairs with a bad block are left out."""
+    out = {}
+    for d in dirs:
+        mine = [b for b in blocks if b["direction"] == d]
+        floors = {}
+        for k in ("um", "hf"):
+            vals = [b["floor"][k] for b in mine if b["floor"][k] is not None]
+            floors[k] = sum(vals) / len(vals) if vals else None
+        per = {"a": [None] * pairs, "b": [None] * pairs}
+        for b in mine:
+            if not b["problems"]:
+                per[b["side"]][b["pair"] - 1] = b["metrics"]
+        out[d] = {}
+        for k in analysis.METRICS:
+            av = [m[k] if m else None for m in per["a"]]
+            bv = [m[k] if m else None for m in per["b"]]
+            both = [(x, y) for x, y in zip(av, bv)
+                    if x is not None and y is not None]
+            pa, pb = [x for x, _ in both], [y for _, y in both]
+            change, lo, hi = stats.paired_change(pa, pb)
+            ma = stats.repeatability(pa)["mean"]
+            mb = stats.repeatability(pb)["mean"]
+            if k in stats.JUDGED:
+                v = stats.verdict(change, lo, hi, floor=(
+                    analysis.at_floor(k, ma, floors)
+                    and analysis.at_floor(k, mb, floors)))
+            else:
+                v = "information"
+            out[d][k] = {"a": ma, "b": mb, "pairs": len(pa),
+                         "change": change, "lo": lo, "hi": hi, "verdict": v}
+    return out
 
 
 def measure_summary(blocks, dirs):

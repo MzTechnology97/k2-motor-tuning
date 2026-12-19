@@ -25,11 +25,12 @@ def motor_problem(status, axes=("x", "y"), max_temp=MAX_MOTOR_TEMP):
 
 
 def busy_reason(print_state, sd_active, homed_axes, motor_status):
-    """Why the tool must not move the printer now, or None."""
+    """Why the tool must not move the printer now, or None. homed_axes None:
+    homing is not needed (a write without moves)."""
     if print_state in ("printing", "paused"):
         return "a print is %s" % print_state
     if sd_active:
         return "a print file is being run"
-    if any(a not in (homed_axes or "") for a in "xyz"):
+    if homed_axes is not None and any(a not in homed_axes for a in "xyz"):
         return "home all axes first (G28)"
     return motor_problem(motor_status)

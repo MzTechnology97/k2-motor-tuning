@@ -10,22 +10,28 @@ import math
 MAX_STEPS = 3         # a run moves a parameter at most this many steps
 
 # key (Kalico motor_control name, without the axis prefix):
-#   id: firmware id, lo/hi: hard bounds, step: factor (mul) or increment,
-#   target: the metric that decides, experimental: only with EXPERIMENTAL=1
+#   name: the firmware's name, as the parameter API prints it, id: firmware
+#   id, lo/hi: hard bounds, step: factor (mul) or increment, target: the
+#   metric that decides, experimental: only with EXPERIMENTAL=1
 PARAMS = {
     "controller_spd_loop_pid_param_kp": dict(
-        id=86, lo=0.015, hi=0.06, step=1.10, mul=True, target="settle_um"),
+        name="spd_kp", id=86, lo=0.015, hi=0.06, step=1.10, mul=True,
+        target="settle_um"),
     "controller_spd_loop_pid_param_ki": dict(
-        id=87, lo=2.0, hi=12.0, step=1.10, mul=True, target="settle_um"),
+        name="spd_ki", id=87, lo=2.0, hi=12.0, step=1.10, mul=True,
+        target="settle_um"),
     "controller_pos_loop_pid_param_kp": dict(
-        id=70, lo=150.0, hi=450.0, step=1.10, mul=True, target="settle_um"),
+        name="pos_kp", id=70, lo=150.0, hi=450.0, step=1.10, mul=True,
+        target="settle_um"),
     "controller_leso_param_b0k": dict(
-        id=116, lo=0.5, hi=2.0, step=1.10, mul=True, target="settle_um"),
+        name="leso_b0k", id=116, lo=0.5, hi=2.0, step=1.10, mul=True,
+        target="settle_um"),
     "controller_cur_filter_param_fc": dict(
-        id=130, lo=3000.0, hi=10000.0, step=1000.0, mul=False, target="hf"),
+        name="iaib_filter_fc", id=130, lo=3000.0, hi=10000.0, step=1000.0,
+        mul=False, target="hf"),
     "controller_leso_param_z3k": dict(
-        id=118, lo=0.0, hi=1.0, step=0.2, mul=False, target="settle_um",
-        experimental=True),
+        name="leso_z3k", id=118, lo=0.0, hi=1.0, step=0.2, mul=False,
+        target="settle_um", experimental=True),
 }
 ORDER = list(PARAMS)
 MOTORS = ("x", "y")
@@ -33,6 +39,21 @@ MOTORS = ("x", "y")
 
 class BoundsError(ValueError):
     pass
+
+
+def lookup(token):
+    """The key of a tunable parameter given its key or firmware name."""
+    t = (token or "").strip().lower()
+    for key, p in PARAMS.items():
+        if t in (key, p["name"]):
+            return key
+    raise BoundsError("PARAM %r: one of %s" % (token, ", ".join(
+        p["name"] for p in PARAMS.values())))
+
+
+def same(a, b):
+    """Equal as the motors store them (32-bit floats)."""
+    return math.isclose(float(a), float(b), rel_tol=1e-5, abs_tol=1e-9)
 
 
 def cfg_key(motor, key):

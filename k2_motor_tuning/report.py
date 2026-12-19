@@ -55,13 +55,72 @@ def limits_text(result):
     return "\n".join(out) + "\n"
 
 
+def _pct(v):
+    return "-" if v is None else "%+.1f %%" % (100 * v)
+
+
+def _comparison(summary):
+    out = []
+    for d, metrics in sorted(summary.items()):
+        out.append("direction %s" % d)
+        for k, r in metrics.items():
+            out.append("  %-12s A %8s  B %8s %-6s change %8s (%s .. %s)  %s"
+                       % (k, _num(r["a"]), _num(r["b"]), UNITS[k],
+                          _pct(r["change"]), _pct(r["lo"]), _pct(r["hi"]),
+                          r["verdict"]))
+    return out
+
+
+def compare_text(result):
+    out = ["Motor tuning comparison %s, motor %s" % (result["created"],
+                                                     result["motor"]),
+           "%s: A %g, B %g, %d pairs" % (result["param"], result["from"],
+                                         result["to"], result["pairs"])]
+    out += _comparison(result["summary"])
+    out.append("B kept, [motor_control] updated" if result["kept"]
+               else "B not kept, A written back")
+    return "\n".join(out) + "\n"
+
+
+def calibrate_text(result):
+    out = ["Motor tuning calibration %s, motor %s, %d pairs per step"
+           % (result["created"], result["motor"], result["pairs"])]
+    for st in result["steps"]:
+        out.append("  %-34s %10g -> %-10g %s" % (
+            st["param"], st["from"], st["to"],
+            "kept" if st["kept"] else "not kept"))
+    if not result.get("complete"):
+        out.append("  (stopped before the end)")
+    changed = [k for k in result.get("best", {})
+               if result["best"][k] != result["start"][k]]
+    if changed:
+        out.append("changed: %s; [motor_control] updated. Calibrate input "
+                   "shaping again before printing." % ", ".join(
+                       "%s %g -> %g" % (k, result["start"][k],
+                                        result["best"][k]) for k in changed))
+    else:
+        out.append("nothing changed")
+    return "\n".join(out) + "\n"
+
+
+def verify_text(result):
+    out = ["Motor tuning verification %s, motor %s: stock (A) against the "
+           "profile (B), %d pairs" % (result["created"], result["motor"],
+                                      result["pairs"])]
+    return "\n".join(out + _comparison(result["summary"])) + "\n"
+
+
+TEXT = {"measure": measure_text, "limits": limits_text,
+        "compare": compare_text, "calibrate": calibrate_text,
+        "verify": verify_text}
+
+
 def write(data_dir, result):
     """-> (json path, text path)"""
     name = "%s-%s" % (result["kind"], result["created"])
     base = os.path.join(data_dir, "reports", name)
     store.write_json(base + ".json", result)
-    text = (measure_text if result["kind"] == "measure" else limits_text)(
-        result)
+    text = TEXT[result["kind"]](result)
     with open(base + ".txt", "w") as f:
         f.write(text)
     return base + ".json", base + ".txt"

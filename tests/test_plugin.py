@@ -2,6 +2,8 @@
 # moves as trapezoids and an accelerometer that reports the commanded
 # acceleration of those moves. Checks the command flow, the guards and that
 # the analysis windows line up with the moves (accel_ratio close to 1).
+# The fake motor parameter API rings the toolhead less as the speed loop
+# gain spd_kp goes up, so a comparison has a known answer.
 import contextlib
 import json
 import math
@@ -12,6 +14,7 @@ import pytest
 
 import k2_motor_tuning as k2mt
 import synth
+from k2_motor_tuning import bounds
 
 SENT = object()
 
@@ -35,6 +38,7 @@ class Toolhead:
         self.print_time = 1.0
         self.accel = 4000.0
         self.accel_cap = None        # a motor that cannot deliver more
+        self.ring = 0.0              # mm/s^2 at 60 Hz after each ramp
         self.moves = []
         self.status = {"homed_axes": "xyz",
                        "axis_minimum": [-13.0, -6.5, -10.0, 0.0],
@@ -42,7 +46,7 @@ class Toolhead:
                        "square_corner_velocity": 10.0}
 
     def get_status(self, eventtime):
-        return dict(self.status)
+        return dict(self.status, max_accel=self.accel)
 
     def get_position(self):
         return list(self.pos)
@@ -71,7 +75,7 @@ class Toolhead:
             scale = 1.0 if self.accel_cap is None else min(1, self.accel_cap
                                                            / a)
             self.moves.append((self.print_time, d[:2] / dist, t_acc, cruise,
-                               a * scale))
+                               a * scale, self.ring))
             self.print_time += 2 * t_acc + cruise
         self.pos = new
 
@@ -86,8 +90,12 @@ class Client:
     def get_samples(self):
         t = np.arange(self.start, self.end, 1.0 / synth.RATE)
         acc = np.zeros((len(t), 2))
-        for t0, u, t_acc, cruise, a in self.th.moves:
+        for t0, u, t_acc, cruise, a, ring in self.th.moves:
+            if t0 < self.start - 2 or t0 > self.end:
+                continue
             prof = synth.commanded(t - t0, t_acc, cruise, t_acc, a)
+            prof += synth.ringing(t, (t0 + t_acc, t0 + 2 * t_acc + cruise),
+                                  ring, 60.0)
             acc += np.outer(prof, u)
         rng = np.random.default_rng(3)
         acc += 30.0 * rng.standard_normal(acc.shape)
@@ -100,6 +108,57 @@ class Chip:
 
     def start_internal_client(self):
         return Client(self.th)
+
+
+START = {"spd_kp": 0.032, "spd_ki": 5.5, "pos_kp": 300.0, "leso_b0k": 1.0,
+         "iaib_filter_fc": 8000.0, "leso_z3k": 0.0}
+TABLE = {p["name"]: {"key": k} for k, p in bounds.PARAMS.items()}
+
+
+def ring(spd_kp):
+    return 1500.0 * (0.032 / spd_kp) ** 3
+
+
+class Motor:
+    """motor_control with the parameter API (kalico-k2pro PR #121)."""
+
+    def __init__(self, th):
+        self.th = th
+        self.status = {"motor_ready": True, "faults": {}, "temperatures": {}}
+        self.values = {"x": dict(START), "y": dict(START)}
+        self.dumped, self.writes, self.restores = False, [], []
+        self.fail = None
+        th.ring = ring(START["spd_kp"])
+
+    def get_status(self, et):
+        axes = {a: {"firmware": "mot2_002_071", "param_version": 583,
+                    "writable": True, "errors": {}, "boot": dict(START),
+                    "values": dict(v) if self.dumped else {},
+                    "flash": dict(START)}
+                for a, v in self.values.items()}
+        return dict(self.status, params={"axes": axes},
+                    param_api={"version": 1,
+                               "tables": {"mot2_002_071": {"params": TABLE}}})
+
+    def param_dump(self, axes, flash=True, save=False):
+        self.dumped = True
+
+    def param_set(self, axes, key, value, experimental=False):
+        (axis,) = axes
+        name = bounds.PARAMS[key]["name"]
+        if self.fail:
+            raise RuntimeError(self.fail)
+        self.values[axis][name] = value
+        self.writes.append((axis, name, value))
+        self.th.status["homed_axes"] = "z"
+        self.th.ring = ring(self.values["x"]["spd_kp"])
+        return {"writes": [{"verified": True,
+                            "readback": float(np.float32(value))}],
+                "rehome_required": True}
+
+    def param_restore(self, axes):
+        self.restores.append(axes)
+        return {"writes": [], "rehome_required": False, "skipped": []}
 
 
 class Obj:
@@ -119,6 +178,10 @@ class GCode:
 
     def run_script_from_command(self, script):
         self.scripts.append(script)
+        if script == "G28 X Y":
+            self.th.status["homed_axes"] = "xyz"
+            self.th.pos[:2] = [0.0, 0.0]
+            return
         for part in script.split()[1:]:
             k, v = part.split("=")
             if k == "ACCEL":
@@ -160,8 +223,7 @@ class Printer:
         self.cfgdir = cfgdir
         self.handlers = {}
         self.th = Toolhead()
-        self.motor_status = {"motor_ready": True, "faults": {},
-                             "temperatures": {}}
+        self.motor = Motor(self.th)
         self.print_state = "standby"
         self.objects = {
             "toolhead": self.th,
@@ -170,7 +232,7 @@ class Printer:
             "lis2dw": Chip(self.th),
             "resonance_tester": Obj(accel_chip_names=[("xy", "lis2dw")],
                                     probe_points=[[150.0, 150.0, 10.0]]),
-            "motor_control": Obj(get_status=lambda et: self.motor_status),
+            "motor_control": self.motor,
             "print_stats": Obj(get_status=lambda et: {
                 "state": self.print_state}),
             "virtual_sdcard": Obj(is_active=lambda: False),
@@ -223,7 +285,8 @@ class Config(Section):
 @pytest.fixture
 def setup(tmp_path):
     (tmp_path / "printer.cfg").write_text("[include motor.cfg]\n")
-    (tmp_path / "motor.cfg").write_text("[motor_control]\nswitch: 1\n")
+    (tmp_path / "motor.cfg").write_text(
+        "[motor_control]\nx_controller_spd_loop_pid_param_kp: 0.032\n")
     printer = Printer(str(tmp_path))
     plugin = k2mt.load_config(Config(printer))
     printer.handlers["klippy:connect"]()
@@ -315,11 +378,140 @@ def test_status_and_interrupted_run(setup):
     gcmd = GCmd()
     plugin.cmd_MOTOR_TUNING_STATUS(gcmd)
     assert str(tmp / "motor.cfg") in gcmd.msgs[0]
-    assert "waiting for Kalico's parameter API" in gcmd.msgs[0]
+    assert "motor parameter writes: available" in gcmd.msgs[0]
     os.makedirs(tmp / "k2_motor_tuning", exist_ok=True)
     (tmp / "k2_motor_tuning" / "running.json").write_text(json.dumps(
         {"format": 1, "kind": "running", "run": "limits",
          "created": "20261219-1200"}))
     printer.handlers["klippy:connect"]()
     assert "limits run started 20261219-1200" in plugin.interrupted
+    assert "RESTORE" not in plugin.interrupted
     assert not os.path.exists(plugin.marker)
+
+
+def cfg_lines(tmp):
+    return [line for line in (tmp / "motor.cfg").read_text().splitlines()
+            if line.startswith("x_")]
+
+
+def test_compare_keeps_a_better_value(setup):
+    printer, plugin, tmp = setup
+    plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
+                                         VALUE=0.0352, PAIRS=3))
+    rep = json.load(open(plugin.last_report))
+    s = rep["summary"]["mx"]
+    assert s["settle_um"]["verdict"] == "better", s["settle_um"]
+    assert s["hf"]["verdict"] == "at noise floor"     # only noise above 200 Hz
+    assert rep["kept"] and len(rep["order"]) == 3
+    assert printer.motor.values["x"]["spd_kp"] == 0.0352
+    assert printer.th.status["homed_axes"] == "xyz"
+    assert cfg_lines(tmp) == ["x_controller_spd_loop_pid_param_kp: 0.0352"]
+    data = tmp / "k2_motor_tuning"
+    assert (data / "stock-x.json").exists()
+    assert len(os.listdir(data / "config-backups")) == 1
+    assert len(os.listdir(data / "backups")) == 1
+
+
+def test_compare_writes_a_worse_value_back(setup):
+    printer, plugin, tmp = setup
+    plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
+                                         VALUE=0.0291, PAIRS=3))
+    rep = json.load(open(plugin.last_report))
+    assert rep["summary"]["mx"]["settle_um"]["verdict"] == "worse"
+    assert not rep["kept"]
+    assert printer.motor.values["x"]["spd_kp"] == 0.032
+    assert printer.motor.writes[-1] == ("x", "spd_kp", 0.032)
+    assert cfg_lines(tmp) == ["x_controller_spd_loop_pid_param_kp: 0.032"]
+    assert not (tmp / "k2_motor_tuning" / "config-backups").exists()
+
+
+def test_compare_refusals(setup):
+    printer, plugin, tmp = setup
+    for args, text in (
+            (dict(MOTOR="x", PARAM="spd_kp", VALUE=0.1), "outside"),
+            (dict(MOTOR="x", PARAM="spd_kp", VALUE=0.05), "steps"),
+            (dict(MOTOR="x", PARAM="leso_z3k", VALUE=0.2), "EXPERIMENTAL"),
+            (dict(MOTOR="x", PARAM="cur_kp", VALUE=2.5), "PARAM"),
+            (dict(MOTOR="xy", PARAM="spd_kp", VALUE=0.035), "MOTOR")):
+        with pytest.raises(CommandError, match=text):
+            plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(**args))
+    assert printer.motor.writes == [] and printer.th.moves == []
+
+
+def test_failed_compare_writes_the_start_values_back(setup):
+    printer, plugin, tmp = setup
+    real, calls = plugin._capture, []
+
+    def capture(plan):
+        calls.append(1)
+        if len(calls) == 3:
+            plugin.stop_requested = True
+            plugin._check_stop()
+        return real(plan)
+    plugin._capture = capture
+    with pytest.raises(CommandError, match="stopped"):
+        plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
+                                             VALUE=0.0352, PAIRS=3))
+    assert printer.motor.values["x"]["spd_kp"] == 0.032
+    assert plugin.state == "idle" and not os.path.exists(plugin.marker)
+
+
+def test_failed_write_back_keeps_the_first_error(setup):
+    printer, plugin, tmp = setup
+    real = plugin._capture
+
+    def capture(plan):
+        if printer.motor.writes:
+            printer.motor.fail = "motor_fault: written, and the motor reports"
+            raise CommandError("k2_motor_tuning: motor x reports error code 1")
+        return real(plan)
+    plugin._capture = capture
+    with pytest.raises(CommandError, match="error code 1"):
+        plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
+                                             VALUE=0.0352, PAIRS=3))
+    assert "MOTOR_TUNING_RESTORE FROM=boot" in \
+        printer.objects["gcode"].msgs[-1]
+
+
+def test_calibrate_steps_up_while_it_helps(setup):
+    printer, plugin, tmp = setup
+    plugin.cmd_MOTOR_TUNING_CALIBRATE(GCmd(MOTOR="x", PAIRS=3))
+    rep = json.load(open(plugin.last_report))
+    kept = [(s["param"], s["to"]) for s in rep["steps"] if s["kept"]]
+    key = "controller_spd_loop_pid_param_kp"
+    assert kept == [(key, 0.0352), (key, 0.03872), (key, 0.04259)]
+    assert "controller_leso_param_z3k" not in {s["param"]
+                                              for s in rep["steps"]}
+    assert rep["complete"] and rep["best"][key] == 0.04259
+    assert printer.motor.values["x"]["spd_kp"] == 0.04259
+    assert printer.motor.values["x"]["spd_ki"] == 5.5
+    assert cfg_lines(tmp) == ["x_controller_spd_loop_pid_param_kp: 0.04259"]
+    prof = json.load(open(tmp / "k2_motor_tuning" / "profile-x.json"))
+    assert prof["values"][key] == 0.04259
+
+
+def test_restore(setup):
+    printer, plugin, tmp = setup
+    plugin.cmd_MOTOR_TUNING_BACKUP(GCmd(MOTOR="x"))
+    printer.motor.values["x"]["spd_kp"] = 0.04    # e.g. a kept candidate
+    gcmd = GCmd(MOTOR="x")
+    plugin.cmd_MOTOR_TUNING_RESTORE(gcmd)
+    assert printer.motor.writes == [("x", "spd_kp", 0.032)]
+    assert "G28 X Y" in gcmd.msgs[0]
+    assert len(os.listdir(tmp / "k2_motor_tuning" / "config-backups")) == 1
+    assert "x_controller_leso_param_z3k: 0" in cfg_lines(tmp)
+    plugin.cmd_MOTOR_TUNING_RESTORE(GCmd(FROM="boot"))
+    assert printer.motor.restores == [("x", "y")]
+    with pytest.raises(CommandError, match="FROM"):
+        plugin.cmd_MOTOR_TUNING_RESTORE(GCmd(MOTOR="y", FROM="nothing.json"))
+
+
+def test_without_the_parameter_api(setup):
+    printer, plugin, tmp = setup
+    plugin.motor_control = Obj(get_status=lambda et: printer.motor.status)
+    gcmd = GCmd()
+    plugin.cmd_MOTOR_TUNING_STATUS(gcmd)
+    assert "no motor parameter API" in gcmd.msgs[0]
+    with pytest.raises(CommandError, match="no motor parameter API"):
+        plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
+                                             VALUE=0.0352))

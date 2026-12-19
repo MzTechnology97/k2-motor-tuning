@@ -32,6 +32,15 @@ experiment yet.
 | The feedback loops are soft (speed loop around 30 Hz *(estimate)*), in the same band as the frame resonances. | A gain change moves what input shaping sees. Input shaper calibration has to be repeated after tuning, and a profile is only valid together with its shaper settings. |
 | The extruder motor has different hardware, no tracking protection and sits behind another bus. | Out of scope. X and Y only. |
 
+The X and Y motors are labelled **MS17HD2P415A-04**, a NEMA 17 hybrid
+stepper by Moons'. I found no data sheet for the `-04` variant. The catalogue
+part MS17HD2P4150 is listed at 1.5 A, 1.98 Ω and 0.5 N·m. The controller
+firmware's model of the X/Y motors is R 0.78 Ω, L 1.4 mH,
+Ke 0.0987 V·s/rad. I cannot tell whether `-04` is a different winding or
+whether the firmware values are wrong. The motor model (ids 41 to 43) stays
+off limits until a measurement settles it, for example the phase resistance
+measured with the motor unplugged.
+
 Motor naming: "motor x" is the controller Kalico calls `x` (bus address
 0x81), driven by `stepper_x`; "motor y" is `y` (0x82), driven by `stepper_y`.
 On this CoreXY machine motor x alone moves the toolhead along the (+1, +1)
@@ -213,7 +222,7 @@ instead, three times each way.
 | Test | Fixed | Stepped | Hard cap |
 |---|---|---|---|
 | velocity | acceleration as configured | path speed from 300 mm/s in steps of 50 | 1000 mm/s path and 1200 mm/s at any single motor (188 rad/s, 60 % of the controller's over-speed trip) |
-| acceleration | 300 mm/s | from 5000 mm/s² in steps of 2500 | 40000 mm/s² |
+| acceleration | 600 mm/s, so the acceleration phase lasts at least 15 ms and can be measured | from 5000 mm/s² in steps of 2500 | 40000 mm/s² |
 | square corner velocity | 150 mm/s, acceleration as configured, a 90° corner | from 5 mm/s in steps of 2.5 | 25 mm/s |
 
 The diagonals decide the velocity limit: at 800 mm/s path speed one motor

@@ -601,6 +601,36 @@ function findParam(id, fallback) {
   for (const [n, p] of Object.entries(table())) if (p.id === id) return n;
   return fallback;
 }
+// At the end of the calibration the controller saves all its parameters from
+// RAM to its flash (firmware analysis; not seen from the host). Values that
+// differ from flash would become the motor's permanent values.
+function ramNotFlash(axis) {
+  const a = axes()[axis] || {}, tbl = table();
+  if (!a.values || !a.flash) return null;   // not read
+  return Object.keys(tbl).filter(n => tbl[n].writable && a.values[n] != null && a.flash[n] != null &&
+    Math.abs(a.values[n] - a.flash[n]) > 1e-6 * Math.max(1, Math.abs(a.flash[n])));
+}
+// -> {known, changed, note} for the motors of 'X', 'Y' or 'XY'
+function flashGuard(motors) {
+  const per = motors.toLowerCase().split('').map(a => [a, ramNotFlash(a)]);
+  const known = per.every(([, d]) => d);
+  const changed = known && per.some(([, d]) => d.length);
+  const note = !known
+    ? h('p', {class: 'worse'}, 'The motors\' RAM and flash values have not been read. Press ' +
+        '"Read parameters" first: this page will not start the calibration without them.')
+    : !changed ? h('p', {}, 'RAM and flash agree on every writable parameter, so storing the ' +
+        'result changes nothing else.')
+    : h('div', {class: 'worse'}, h('p', {}, 'When the controller stores the result it saves ' +
+        'all its parameters from RAM. These differ from the motor\'s flash now and would ' +
+        'become its permanent values, replacing the factory ones, which are then gone from ' +
+        'the motor:'),
+        per.map(([a, d]) => d.length ? h('p', {class: 'small'}, 'motor ' + a + ': ' +
+          d.map(n => n + ' ' + fmt(ram(a, n)) + ' (flash ' + fmt((axes()[a].flash || {})[n]) + ')')
+            .join(', ')) : ''),
+        h('p', {}, 'To keep the factory values, set each of them to its flash value by hand ' +
+          '(Parameters tab), calibrate, then write your values again.'));
+  return {known, changed, note};
+}
 function setCalibrateStep(v) {
   // Kalico runs the calibration on the second identical call: remember the
   // first one across a reload of this page
@@ -624,7 +654,8 @@ function renderCalibration() {
       'rotor, which the controller needs to drive the motor. It is not an endstop calibration, ' +
       'but homing depends on it: the K2 homes X and Y by detecting a motor stall, and Kalico ' +
       'refuses to home with a calibration its start-up check flags as suspicious. The ' +
-      'controller stores the result itself.'),
+      'controller stores the result itself, in its flash, together with every other ' +
+      'parameter it has in RAM at that moment.'),
     h('p', {class: 'dim small'}, 'Run it when the start-up check flags a calibration or ' +
       'after mechanical work on X/Y. The residual should stay well below the standard.'),
     h('table', {}, h('tr', {}, h('th', {}, 'motor'), h('th', {class: 'num'}, 'electrical offset'),
@@ -661,19 +692,26 @@ function renderCalibration() {
         h('li', {}, 'Home all axes before printing.')),
       h('div', {class: 'row'}, step ? 'motors ' + step : ['motors', axis],
         !step && button('Step 1: motors off…', async () => {
-          if (await confirmDialog('MOTOR_CALIBRATE, step 1', [h('p', {}, 'Switches all motors ' +
+          const g = flashGuard(axis.value);
+          if (!g.known) { await confirmDialog('MOTOR_CALIBRATE', g.note, 'Close'); return; }
+          if (await confirmDialog('MOTOR_CALIBRATE, step 1', [g.note, h('p', {}, 'Switches all motors ' +
               'off. The axes lose their homing.'), h('p', {class: 'worse'}, 'If step 1 was ' +
               'already sent for the same motors since Klipper started (from another page or ' +
               'the console), Kalico runs the calibration at once.')], 'Motors off',
-              'The bed is at the bottom')) {
+              g.changed ? 'The bed is at the bottom, and I accept that the values listed ' +
+                'above become permanent in the motor' : 'The bed is at the bottom')) {
             gcode('MOTOR_CALIBRATE AXIS=' + axis.value);
             setCalibrateStep(axis.value);
           }
         }, 'idle'),
         step && button('Step 2: calibrate…', async () => {
-          if (await confirmDialog('MOTOR_CALIBRATE, step 2', h('p', {}, 'The motors turn by ' +
-              'themselves to find their electrical offset.'), 'Calibrate',
-              'The printhead is in the middle and nothing blocks it')) {
+          const g = flashGuard(step);
+          if (!g.known) { await confirmDialog('MOTOR_CALIBRATE', g.note, 'Close'); return; }
+          if (await confirmDialog('MOTOR_CALIBRATE, step 2', [g.note, h('p', {}, 'The motors turn by ' +
+              'themselves to find their electrical offset.')], 'Calibrate',
+              g.changed ? 'The printhead is in the middle, nothing blocks it, and I accept ' +
+                'that the values listed above become permanent in the motor'
+                : 'The printhead is in the middle and nothing blocks it')) {
             gcode('MOTOR_CALIBRATE AXIS=' + step);
             setCalibrateStep(null);
           }

@@ -110,6 +110,26 @@ Against stock: ringing 22 to 32 % lower, the second electrical order about
 35 % lower at low speed and about 60 % lower at 100 mm/s, noise in the 200 to
 600 Hz band back at the stock level, X resonance back near 52 Hz.
 
+## The stock calibration and the motors' flash
+
+`MOTOR_CALIBRATE AXIS=X|Y` in Kalico sends the controller one command, the
+electrical-offset calibration. The host sends no flash write with it, and
+Kalico's start-up never runs it: it only reads the stored offset and its
+residual and flags a suspicious one. The only other flash write in
+`motor_control` is `MOTOR_FLASH_PARAM ... COMMIT=1`, a console command.
+
+The controller itself stores the result, and according to the analysis of
+its firmware it does so by saving every parameter it holds in RAM. Not
+verified from the host. If that is right, a calibration run after tuning
+makes the tuned values, or a test value left in RAM, the motor's permanent
+values, and the factory values in its flash are gone. The web page therefore
+reads RAM and flash before it offers the calibration, lists what differs and
+asks for an explicit acceptance.
+
+On this printer the stored residuals are 3.97° (X) and 3.87° (Y) against an
+acceptance of 15°. A new calibration is not expected to change the second
+electrical order: an offset error does not produce it.
+
 ## Not known yet
 
 - Homing with these gains on a cold printer. A failed `G28` is a failed

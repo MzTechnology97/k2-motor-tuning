@@ -144,4 +144,7 @@ def test_summarize():
     s = limits.summarize("scv", [corner(5, 1.0), corner(7.5, 1.2),
                                  corner(10, 1.4), corner(12.5, 1.1)])
     assert s["recommended"] == 12.5
+    f = limits.summarize("scv", [corner(v, 41.0 + v / 50)
+                                 for v in (5.0, 10.0, 15.0, 25.0)])
+    assert f["flat"] and f["recommended"] is None and f["last_pass"] == 25.0
     assert math.isclose(s["last_pass"], 12.5)

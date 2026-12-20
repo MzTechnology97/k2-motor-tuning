@@ -12,6 +12,7 @@ ACCEL_TEST_SPEED = 600.0   # long enough an acceleration phase to measure
 SCV_TEST_SPEED = 150.0
 MIN_ACCEL_RATIO = 0.90     # relative to the first step
 MAX_GROWTH = 3.0           # settle_um, rest_um relative to the first step
+SCV_FLAT = 1.1             # ringing within this over all steps: no finding
 SCV_RING_MARGIN = 1.25     # recommended scv: corner ringing within this
 RECOMMEND = 0.85           # of the last passing velocity / acceleration
 
@@ -79,5 +80,13 @@ def summarize(test, results):
         ring = r["step"].get("corner", {}).get("metrics", {}).get("settle_um")
         if ref and ring is not None and ring <= SCV_RING_MARGIN * ref:
             best = r["value"]
+    rings = [r["step"].get("corner", {}).get("metrics", {}).get("settle_um")
+             for r in passing]
+    rings = [x for x in rings if x]
+    if len(rings) > 2 and max(rings) <= SCV_FLAT * min(rings):
+        # the shaper hides the corner from the accelerometer: no finding
+        out["recommended"] = None
+        out["flat"] = True
+        return out
     out["recommended"] = best
     return out

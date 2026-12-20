@@ -114,6 +114,59 @@ Against stock: ringing 22 to 32 % lower, the second electrical order about
 35 % lower at low speed and about 60 % lower at 100 mm/s, noise in the 200 to
 600 Hz band back at the stock level, X resonance back near 52 Hz.
 
+## Stock against kept values, measured by the plugin
+
+One `MOTOR_TUNING_SWEEP` with the kept values and one with the stock values
+put back in RAM, the same evening. One sweep each, no repeats.
+
+| | Motor X stock | kept | Motor Y stock | kept |
+|---|---|---|---|---|
+| Order 2 at 12 mm/s of path speed, µm | 15.2 | 8.9 | 15.8 | 11.1 |
+| Order 1 at 25 mm/s, µm | 6.5 | 3.2 | 5.4 | 3.8 |
+| Noise 200 to 600 Hz at 80 mm/s, mm/s² | 365 | 251 | 492 | 298 |
+| Noise at 8 to 25 mm/s, mm/s² | 58 to 126 | 70 to 124 | 67 to 161 | 69 to 144 |
+| Hum at standstill, mm/s² | 48.8 | 59.2 | 49.2 | 41.8 |
+
+The orders fall by 25 to 55 % at every speed up to 100 mm/s. The hum moved
+in opposite directions on the two motors: it is one capture of 1.5 s each,
+too little to say anything.
+
+Fifteen minutes of continuous rasters at 250 mm/s and 20000 mm/s² warmed the
+motor controllers by about 2 °C with either set (58.5 to 60.7 °C and 59.7 to
+61.7 °C with the kept values, 60.2 to 62.2 °C and 61.2 to 62.5 °C with stock
+right after). The kept values do not heat the motors more.
+
+After a Klipper restart the kept values came back from the config file as
+written, and homing passed 20 of 20 with the plugin's own
+`MOTOR_TUNING_HOMING`.
+
+## The position lag
+
+The telemetry reads one signal per request, so reference and feedback are
+never sampled together. Evaluating the reference at the feedback's sample
+times, with a parabola through the three samples around each, gives a usable
+number as a median over about a hundred samples; one sample alone is good to
+about 30 µm. On each motor's diagonal at 300 mm/s and 20000 mm/s², in µm of
+belt:
+
+| | Speeding up | Slowing down | Constant speed |
+|---|---|---|---|
+| Stock values | 37 to 43 behind | 26 to 29 ahead | under 2 |
+| Kept values | 35 to 39 behind | 23 to 28 ahead | under 2 |
+| Kept, position loop gain 240 | 41 to 49 behind | 30 to 35 ahead | under 2 |
+| Kept, position loop gain 200 | 51 to 56 behind | 34 to 39 ahead | under 2 |
+
+The speed loop, observer and current loop values do not change the lag. The
+position loop gain does, roughly in inverse proportion.
+
+## Square corner velocity
+
+`MOTOR_TUNING_LIMITS TEST=scv` passed every value from 5 to 25 mm/s with no
+fault, and the ringing after the corner was 41 to 42 µm at all of them. With
+input shaping on, the accelerometer does not see the corner speed. The motors
+do not limit it in this range; the value has to come from printed corners.
+The plugin now says so instead of recommending the highest value.
+
 ## The position loop gain is a candidate, not a result
 
 A lower position loop gain rings less after acceleration and stop, on all
@@ -124,9 +177,10 @@ same current and no fault. It stays at 300 for two reasons:
 - the filament cut is the one move where the toolhead pushes against the
   frame, and a softer position loop yields more there. Not tested: filament
   was loaded;
-- a lower gain should let the toolhead lag more in accelerations, which
-  rounds corners. The accelerometer metric cannot see that and the telemetry
-  lag is not usable. It needs a printed corner test.
+- a lower gain lets the motor lag more in accelerations: about 8 µm more at
+  240 and 15 µm more at 200, at 20000 mm/s² (see the position lag above),
+  for 8 to 17 % and 9 to 28 % less ringing. Whether that shows at a corner
+  needs a printed test.
 
 ## The stock calibration and the motors' flash
 
@@ -152,14 +206,9 @@ electrical order: an offset error does not produce it.
 
 - Homing with these gains on a cold printer. A failed `G28` is a failed
   print start, so this matters more than any number above.
-- Whether Kalico reads the new keys back correctly at start-up (Klipper has
-  not been restarted since the write).
 - Any effect on a printed part. No print has been made with these values, and
   input shaping has not been recalibrated.
-- The position lag during acceleration. The telemetry reads one signal per
-  request, so reference and feedback are never sampled together; medians of
-  20 to 60 µm come out, with artefacts of millimetres at high speed. Not
-  usable as it is.
+- The hum at standstill with the kept idle gain: single captures disagree.
 - Why the current needed to accelerate is three to five times lower than the
   mass and the controller's plant gain suggest.
 - The limits above 800 mm/s and 30000 mm/s².

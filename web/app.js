@@ -988,7 +988,8 @@ function limitsView(r) {
   return [h('div', {class: 'card'},
     h('p', {}, 'last pass ', h('b', {}, fmt(sm.last_pass), ' ', sm.unit || ''), ', first failure ',
       fmt(sm.first_fail), ', recommended ', h('b', {class: 'better'}, fmt(sm.recommended), ' ',
-        sm.unit || ''), sm.reached_cap ? ' (no limit found up to the cap)' : '',
+        sm.unit || ''), sm.flat ? ' (the corner ringing is the same at every value: the accelerometer cannot choose it, print a corner test)'
+          : sm.reached_cap ? ' (no limit found up to the cap)' : '',
       r.complete ? '' : ' (stopped before the end)'),
     h('table', {}, h('tr', {}, h('th', {}, 'value'), h('th', {}, 'result')),
       r.steps.map(st => h('tr', {}, h('td', {class: 'num'}, fmt(st.value)),

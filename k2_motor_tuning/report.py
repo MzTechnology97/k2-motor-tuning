@@ -50,6 +50,9 @@ def limits_text(result):
                % (_num(sm["last_pass"], "%g"), unit,
                   _num(sm["first_fail"], "%g"),
                   _num(sm["recommended"], "%g"), unit,
+                  " (the corner ringing is the same at every value: the "
+                  "accelerometer cannot choose it, print a corner test)"
+                  if sm.get("flat") else
                   " (no limit found up to the cap)" if sm.get("reached_cap")
                   else ""))
     return "\n".join(out) + "\n"

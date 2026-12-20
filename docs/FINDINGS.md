@@ -46,6 +46,27 @@ measurable range. Homing after every step of this climb found the endstops
 within 0.03 mm: no belt tooth skipped. Nothing above 800 mm/s or
 30000 mm/s² has been tried.
 
+## The plugin's acceleration search
+
+`MOTOR_TUNING_LIMITS TEST=accel` from 15000 mm/s² stopped at 17500: the
+acceleration the toolhead's accelerometer sees during the ramp fell below
+90 % of the first step's.
+
+| Direction | 15000 mm/s² | 17500 mm/s² |
+|---|---|---|
+| X | 0.99 | 0.93 |
+| motor x diagonal | 0.96 | 0.88 |
+| Y | 0.87 | 0.74 |
+| motor y diagonal | 0.86 | 0.76 |
+
+The motors are not the cause: at 30000 mm/s² they use under 0.5 A, report no
+fault and lose no position. The ramp at 600 mm/s lasts 34 to 40 ms, less
+than two periods of the 45 Hz resonance, and a toolhead that follows the
+motors a few milliseconds late shows exactly this shortfall inside the
+commanded window. So the number measures the compliance between motors and
+toolhead, more on Y than on X, and it depends on the ramp length. As a pass
+criterion it is wrong; a measured delay would be the honest quantity.
+
 ## Which parameters matter
 
 A/B pairs on one motor, on its own diagonal, at 12, 25 and 100 mm/s. "Noise"

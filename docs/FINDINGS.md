@@ -129,7 +129,10 @@ put back in RAM, the same evening. One sweep each, no repeats.
 
 The orders fall by 25 to 55 % at every speed up to 100 mm/s. The hum moved
 in opposite directions on the two motors: it is one capture of 1.5 s each,
-too little to say anything.
+too little to say anything. Eight A/B pairs per motor settled it afterwards:
+with the stock idle gain of 0.7 instead of the kept 0.45, motor X hums 21 %
+more (interval -1 to +48 %) and its vibration at rest below 200 Hz is 19 %
+higher (+6 to +34 %); motor Y shows no difference (+2 %, -21 to +33 %).
 
 Fifteen minutes of continuous rasters at 250 mm/s and 20000 mm/s² warmed the
 motor controllers by about 2 °C with either set (58.5 to 60.7 °C and 59.7 to
@@ -235,7 +238,6 @@ electrical order: an offset error does not produce it.
   print start, so this matters more than any number above.
 - Any effect on a printed part. No print has been made with these values, and
   input shaping has not been recalibrated.
-- The hum at standstill with the kept idle gain: single captures disagree.
 - Why the current needed to accelerate is three to five times lower than the
   mass and the controller's plant gain suggest.
 - The limits above 800 mm/s and 30000 mm/s².

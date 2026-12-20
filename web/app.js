@@ -222,6 +222,7 @@ function blocker(need) {
   if (need.includes('move') && ![...'xyz'].every(a => homed.includes(a))) {
     return 'home all axes first';
   }
+  if (need.includes('api') && !S.api) return 'needs Kalico\'s motor parameter API (PR #121)';
   if (need.includes('write')) return apiProblem();
   return null;
 }
@@ -357,7 +358,7 @@ function renderOverview() {
       '[motor_control] file: config/' + DATA + '/config-backups.'));
   const actions = h('div', {class: 'card'}, h('h2', {}, 'Actions'),
     h('div', {class: 'row'},
-      button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle'),
+      button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
       button('Save a backup', () => gcode('MOTOR_TUNING_BACKUP'), 'idle write'),
       button('Plugin status', () => { showTab('console'); gcode('MOTOR_TUNING_STATUS'); }),
       button('Home all (G28)', async () => {
@@ -404,7 +405,7 @@ function renderParams() {
       h('div', {class: 'row'}, search,
         h('label', {}, h('input', {type: 'checkbox', checked: paramView.writableOnly,
           onchange: e => { paramView.writableOnly = e.target.checked; renderParams(); }}), 'writable only'),
-        button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle'),
+        button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
         button('Restore stock values…', () => restore('stock'), 'idle write'),
         button('Restore start-up values…', () => restore('boot'), 'idle write')),
       h('p', {class: 'dim small'}, 'RAM is what the motor runs now; flash is what it loads ' +
@@ -638,7 +639,7 @@ function renderCalibration() {
           : r.calibration_accepted ? 'allowed by hand' : 'allowed'));
     })),
     h('div', {class: 'row'},
-      button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle'),
+      button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
       button('MOTOR_STATUS', () => { showTab('console'); gcode('MOTOR_STATUS REFRESH=1'); }, 'idle'),
       button('Clear motor errors', () => gcode('MOTOR_CLEAR_ERROR'), 'idle'),
       button('Fault history', () => { showTab('console'); gcode('MOTOR_EVENTS COUNT=10'); }),

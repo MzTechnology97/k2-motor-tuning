@@ -350,12 +350,21 @@ function renderOverview() {
       a.read_at == null && h('div', {class: 'dim small'}, 'Values appear after "Read parameters".'));
   };
   const has = name => S.files.some(f => f.filename === name);
+  const inUse = axis => {
+    const d = ramNotFlash(axis), v = axes()[axis] || {};
+    if (!d) return h('span', {class: 'dim'}, 'press "Read parameters" to see the values in use');
+    if (!d.length) return 'factory values in use';
+    return 'in use, different from the motor\'s factory values: ' +
+      d.map(n => n + ' ' + fmt(v.values[n]) + ' (' + fmt(v.flash[n]) + ')').join(', ');
+  };
   const files = h('div', {class: 'card'}, h('h2', {}, 'Saved files'),
     h('table', {}, ['x', 'y'].map(a => h('tr', {},
       h('td', {}, 'motor ' + a),
       h('td', {}, has('stock-' + a + '.json') ? h('a', {href: fileUrl(DATA + '/stock-' + a + '.json'), target: '_blank'}, 'stock values') : h('span', {class: 'dim'}, 'no stock backup yet')),
-      h('td', {}, has('profile-' + a + '.json') ? h('a', {href: fileUrl(DATA + '/profile-' + a + '.json'), target: '_blank'}, 'tuned profile') : h('span', {class: 'dim'}, 'no profile'))))),
-    h('div', {class: 'dim small'}, 'Backups: config/' + DATA + '/backups, copies of the ' +
+      h('td', {}, has('profile-' + a + '.json') ? h('a', {href: fileUrl(DATA + '/profile-' + a + '.json'), target: '_blank'}, 'profile of the automatic calibration') : h('span', {class: 'dim'}, 'no automatic calibration kept')),
+      h('td', {class: 'small'}, inUse(a))))),
+    h('div', {class: 'dim small'}, 'A profile is written only when "Calibrate" keeps a change. Values set by hand and saved ' +
+      'are in the [motor_control] file and show in the last column. Backups: config/' + DATA + '/backups, copies of the ' +
       '[motor_control] file: config/' + DATA + '/config-backups.'));
   const actions = h('div', {class: 'card'}, h('h2', {}, 'Actions'),
     h('div', {class: 'row'},

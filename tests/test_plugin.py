@@ -128,6 +128,7 @@ class Motor:
         self.values = {"x": dict(START), "y": dict(START)}
         self.dumped, self.writes, self.restores = False, [], []
         self.fail = None
+        self.unverified = False
         th.ring = ring(START["spd_kp"])
 
     def get_status(self, et):
@@ -144,17 +145,20 @@ class Motor:
         self.dumped = True
 
     def param_set(self, axes, key, value, experimental=False):
-        (axis,) = axes
-        name = bounds.PARAMS[key]["name"]
+        name = bounds.PARAMS[key]["name"] if key in bounds.PARAMS else key
         if self.fail:
             raise RuntimeError(self.fail)
-        self.values[axis][name] = value
-        self.writes.append((axis, name, value))
+        writes = []
+        for axis in axes:
+            writes.append({"axis": axis, "name": name, "to": value,
+                           "from": self.values[axis][name],
+                           "verified": not self.unverified,
+                           "readback": float(np.float32(value))})
+            self.values[axis][name] = value
+            self.writes.append((axis, name, value))
         self.th.status["homed_axes"] = "z"
         self.th.ring = ring(self.values["x"]["spd_kp"])
-        return {"writes": [{"verified": True,
-                            "readback": float(np.float32(value))}],
-                "rehome_required": True}
+        return {"writes": writes, "rehome_required": True}
 
     def param_restore(self, axes):
         self.restores.append(axes)
@@ -515,3 +519,26 @@ def test_without_the_parameter_api(setup):
     with pytest.raises(CommandError, match="no motor parameter API"):
         plugin.cmd_MOTOR_TUNING_COMPARE(GCmd(MOTOR="x", PARAM="spd_kp",
                                              VALUE=0.0352))
+
+
+def test_set_by_hand(setup):
+    printer, plugin, tmp = setup
+    gcmd = GCmd(MOTOR="x", PARAM="spd_ki", VALUE=6, SAVE=1)
+    plugin.cmd_MOTOR_TUNING_SET(gcmd)
+    assert printer.motor.values["x"]["spd_ki"] == 6.0
+    assert printer.motor.values["y"]["spd_ki"] == 5.5
+    assert "x_controller_spd_loop_pid_param_ki: 6" in cfg_lines(tmp)
+    assert "G28 X Y" in gcmd.msgs[0]
+    assert (tmp / "k2_motor_tuning" / "stock-x.json").exists()
+    gcmd = GCmd(MOTOR="xy", PARAM="pos_kp", VALUE=280)
+    plugin.cmd_MOTOR_TUNING_SET(gcmd)
+    assert printer.motor.values["y"]["pos_kp"] == 280.0
+    assert "not saved" in gcmd.msgs[0]
+    assert not [line for line in cfg_lines(tmp) if "pos_loop" in line]
+    with pytest.raises(CommandError, match="no parameter"):
+        plugin.cmd_MOTOR_TUNING_SET(GCmd(MOTOR="x", PARAM="nothing",
+                                         VALUE=1, SAVE=1))
+    printer.motor.unverified = True
+    with pytest.raises(CommandError, match="read back differs"):
+        plugin.cmd_MOTOR_TUNING_SET(GCmd(MOTOR="y", PARAM="spd_ki", VALUE=7))
+    assert plugin.progress is None

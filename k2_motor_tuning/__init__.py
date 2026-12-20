@@ -44,6 +44,7 @@ class K2MotorTuning:
                                      "k2_motor_tuning")
         self.marker = os.path.join(self.data_dir, "running.json")
         self.state = "idle"
+        self.progress = None
         self.stop_requested = False
         self.last_report = None
         self.interrupted = None
@@ -59,6 +60,8 @@ class K2MotorTuning:
                  "TEST=velocity|accel|scv: step a limit up until a check "
                  "fails"),
                 ("MOTOR_TUNING_BACKUP", "Save the motors' parameters"),
+                ("MOTOR_TUNING_SET",
+                 "MOTOR= PARAM= VALUE= [SAVE=1]: write one parameter by hand"),
                 ("MOTOR_TUNING_RESTORE",
                  "FROM=stock|boot|<backup file>: write saved parameters "
                  "back"),
@@ -106,8 +109,14 @@ class K2MotorTuning:
 
     def get_status(self, eventtime):
         return {"state": self.state, "stop_requested": self.stop_requested,
-                "last_report": self.last_report,
+                "progress": self.progress, "last_report": self.last_report,
                 "interrupted": self.interrupted}
+
+    def _progress(self, gcmd, text, done=None, total=None):
+        """What the run is doing now: in the status for the web page, and
+        on the console."""
+        self.progress = {"text": text, "done": done, "total": total}
+        gcmd.respond_info(text)
 
     def _web_stop(self, web_request):
         if self.state != "idle":
@@ -183,6 +192,7 @@ class K2MotorTuning:
             self.gcode.run_script_from_command(
                 "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=%.3f" % old_scv)
             self.state, self.stop_requested = "idle", False
+            self.progress = None
             if os.path.exists(self.marker):
                 os.remove(self.marker)
 
@@ -324,8 +334,10 @@ class K2MotorTuning:
         with self._run("measure", gcmd, accel, max(speeds)):
             for rep in range(repeats):
                 for d in dirs:
-                    gcmd.respond_info("measuring %s, repeat %d of %d"
-                                      % (d, rep + 1, repeats))
+                    self._progress(gcmd, "measuring %s, repeat %d of %d"
+                                   % (d, rep + 1, repeats),
+                                   len(result["blocks"]),
+                                   repeats * len(dirs))
                     block = self._analyse(*self._capture(plans[d][0]))
                     block.update(direction=d, repeat=rep + 1,
                                  skipped=plans[d][1])
@@ -384,6 +396,8 @@ class K2MotorTuning:
         first = None
         with self._run("limits", gcmd, max_a, max_v):
             for value in values:
+                self._progress(gcmd, "%s %g" % (test, value),
+                               len(result["steps"]), len(values))
                 if test == "accel":
                     self.gcode.run_script_from_command(
                         "SET_VELOCITY_LIMIT ACCEL=%.1f" % value)
@@ -511,9 +525,10 @@ class K2MotorTuning:
             pair = rng.sample(("a", "b"), 2)
             order.append("".join(pair))
             for side in pair:
-                gcmd.respond_info("pair %d of %d: %s" % (
-                    i + 1, pairs, "current values" if side == "a"
-                    else "candidate"))
+                self._progress(gcmd, "pair %d of %d: %s" % (
+                    i + 1, pairs, "A (current values)" if side == "a"
+                    else "B (candidate)"), len(blocks) // len(directions),
+                    2 * pairs)
                 if self._set_values(motor, sides[side], current, start):
                     self._home_xy()
                 for d in directions:
@@ -532,6 +547,37 @@ class K2MotorTuning:
         for motor in self._motors(gcmd):
             self._backup(motor, "MOTOR_TUNING_BACKUP")
             gcmd.respond_info("motor %s saved in %s" % (motor, self.data_dir))
+
+    def cmd_MOTOR_TUNING_SET(self, gcmd):
+        """One parameter by hand, any the API allows, inside the API's
+        bounds; SAVE=1 also puts it into [motor_control]."""
+        self._check_ready(homed=False)
+        self._require_api()
+        motors = self._motors(gcmd)
+        name = gcmd.get("PARAM")
+        value = gcmd.get_float("VALUE")
+        experimental = bool(gcmd.get_int("EXPERIMENTAL", 0))
+        et = self.reactor.monotonic()
+        keys = {}
+        if gcmd.get_int("SAVE", 0):
+            keys = {m: self._api(params.config_key, self.motor_control, m,
+                                 name, et) for m in motors}
+        for m in motors:
+            self._backup(m, "before MOTOR_TUNING_SET %s" % name)
+        res = self._api(params.set_value, self.motor_control, motors, name,
+                        value, experimental)
+        lines = ["motor %s %s: %s -> %s, read back %s" % (
+            w["axis"], w["name"], w["from"], w["to"], w["readback"])
+            for w in res["writes"]]
+        for m, key in keys.items():
+            copy = self._persist(m, {key: value})
+            lines.append("[%s] %s_%s: %s saved, previous file in %s"
+                         % (SECTION, m, key, value, copy))
+        if not keys:
+            lines.append("not saved: a Kalico restart puts the [%s] value "
+                         "back" % SECTION)
+        lines.append("home X and Y (G28 X Y) before moving")
+        gcmd.respond_info("\n".join(lines))
 
     def cmd_MOTOR_TUNING_RESTORE(self, gcmd):
         self._check_ready(homed=False)

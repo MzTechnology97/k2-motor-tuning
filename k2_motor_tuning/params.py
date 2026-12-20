@@ -59,6 +59,32 @@ def write(mc, motor, key, value):
     return rec["readback"]
 
 
+def set_value(mc, motors, name, value, experimental):
+    """A write of any parameter the API allows, inside the API's own bounds
+    and levels (a manual change, not a tuning step). -> the API's result"""
+    res = mc.param_set(tuple(motors), name, value, experimental=experimental)
+    bad = [w["axis"] for w in res["writes"] if not w.get("verified")]
+    if bad:
+        raise ValueError("motor %s: the value read back differs from %s"
+                         % (",".join(bad), value))
+    return res
+
+
+def config_key(mc, motor, name, eventtime):
+    """The [motor_control] key (motor_map name) of a parameter, from the
+    API's table."""
+    st = mc.get_status(eventtime)
+    firmware = st["params"]["axes"][motor].get("firmware")
+    table = st["param_api"]["tables"].get(firmware or "", {}).get("params", {})
+    t = str(name).strip().lower()
+    for n, p in table.items():
+        if t in (n.lower(), str(p.get("id")), (p.get("key") or "").lower()):
+            if not p.get("key"):
+                raise ValueError("%s has no [motor_control] key" % n)
+            return p["key"]
+    raise ValueError("motor %s has no parameter %r" % (motor, name))
+
+
 def restore_boot(mc, motors):
     """Every writable parameter back to its boot value (the [motor_control]
     override, else the motor's flash). -> the API's result."""

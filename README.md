@@ -13,6 +13,7 @@ acceleration and square corner velocity.
 > | Part | State |
 > |---|---|
 > | Measurement (`MOTOR_TUNING_MEASURE`) | ran on the reference printer: 12 blocks in 2 minutes, most metrics repeat within 1 to 8 % |
+> | Speed sweep (`MOTOR_TUNING_SWEEP`) | new, tested offline against a simulated toolhead only; the same measurement was made by hand with a bench script on the reference printer |
 > | Limit search (`MOTOR_TUNING_LIMITS`) | the acceleration test ran once on the reference printer and stopped at 17500 mm/s², for a reason that is not a motor limit: its pass criterion needs rework ([findings](docs/FINDINGS.md)). Velocity and corner tests: offline on synthetic data only |
 > | Installer and update manager entry | written, tested against a fake Kalico tree |
 > | Parameter backup, restore, A/B comparison, tuning, verification | ran on the reference printer with Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), merged): writes, re-homing, backups and the configuration write work. Those first runs had the two motor diagonals swapped (fixed since), so they say nothing about the parameters |
@@ -89,6 +90,7 @@ and the entry.
 |---|---|
 | `MOTOR_TUNING_STATUS` | State, where `[motor_control]` lives, stock backups, last report |
 | `MOTOR_TUNING_MEASURE [DIRECTION=x,y,mx,my] [SPEEDS=50,150,300] [ACCEL=10000] [REPEATS=3]` | Strokes at the bed centre on X, Y and each motor's own diagonal (`mx`, `my`); metrics and their spread between repeats |
+| `MOTOR_TUNING_SWEEP [MOTOR=x\|y\|xy] [SPEEDS=8,10,...,200]` | Passes at constant speed on each motor's own diagonal: the vibration at the motor's electrical orders (0.8, 0.4 and 0.2 mm of belt) against speed, the noise above 200 Hz and the hum at standstill. Writes nothing. The web page lays one sweep over an earlier one |
 | `MOTOR_TUNING_LIMITS TEST=velocity\|accel\|scv [START=] [END=] [ROUNDS=3] [DIRECTION=]` | Steps the value up until a check fails; recommends 85 % of the last passing velocity or acceleration |
 | `MOTOR_TUNING_BACKUP [MOTOR=x\|y\|xy]` | Reads every parameter of the motors and saves it; the first file of each motor is its stock file and is never replaced |
 | `MOTOR_TUNING_COMPARE MOTOR=x\|y PARAM= VALUE= [PAIRS=5] [EXPERIMENTAL=1]` | A/B pairs of the current value and VALUE on the motor's own diagonal; keeps VALUE (in RAM and in `[motor_control]`) only if its target metric is better and nothing is worse |

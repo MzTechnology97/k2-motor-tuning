@@ -507,6 +507,22 @@ function buildTuning() {
       }
     }, 'move', 'primary'));
 
+  const sMotor = h('select', {}, h('option', {value: 'XY'}, 'X and Y'),
+    h('option', {value: 'X'}, 'X'), h('option', {value: 'Y'}, 'Y'));
+  const sSpeeds = h('input', {value: '8,10,12,15,20,25,30,40,60,80,100,150,200', size: 36});
+  const sweep = h('div', {class: 'card'}, h('h2', {}, 'Speed sweep'),
+    h('p', {class: 'dim small'}, 'Passes at constant speed on each motor\'s own diagonal. The ' +
+      'report shows the vibration at the motor\'s electrical orders against speed, the noise ' +
+      'above 200 Hz and the hum at standstill, and can be laid over an earlier sweep: run one ' +
+      'before and one after a change. About three minutes per motor. Writes nothing.'),
+    form([['motors', sMotor], ['speeds (mm/s)', sSpeeds]]),
+    button('Sweep…', async () => {
+      if (await confirmDialog('Speed sweep', MOVES, 'Start', BED)) {
+        gcode('MOTOR_TUNING_SWEEP MOTOR=' + sMotor.value + ' SPEEDS=' +
+          sSpeeds.value.replace(/\s/g, ''));
+      }
+    }, 'move', 'primary'));
+
   const cMotor = motorSelect();
   const cParam = paramSelect(false);
   const cValue = num('value', '');
@@ -566,7 +582,7 @@ function buildTuning() {
         gcode('MOTOR_TUNING_VERIFY MOTOR=' + vMotor.value + ' PAIRS=' + vPairs.value);
       }
     }, 'move write', 'primary'));
-  $('tab-tuning').replaceChildren(h('div', {class: 'grid'}, measure, compare, calibrate, verify));
+  $('tab-tuning').replaceChildren(h('div', {class: 'grid'}, sweep, measure, compare, calibrate, verify));
   showNow();
 }
 
@@ -752,13 +768,13 @@ async function openReport(name) {
 function reportView(r, name) {
   const base = DATA + '/reports/' + name.replace(/\.json$/, '');
   const head = h('div', {class: 'card'},
-    h('h2', {}, {measure: 'Measurement', limits: 'Limit search', compare: 'Comparison',
+    h('h2', {}, {measure: 'Measurement', sweep: 'Speed sweep', limits: 'Limit search', compare: 'Comparison',
       calibrate: 'Calibration', verify: 'Verification'}[r.kind] || r.kind, ' ', r.created),
     h('div', {class: 'row noprint'},
       h('a', {href: fileUrl(base + '.json'), download: name}, 'JSON'),
       h('a', {href: fileUrl(base + '.txt'), download: name.replace(/json$/, 'txt')}, 'text'),
       button('Print / save as PDF', () => window.print())));
-  const body = {measure: measureView, limits: limitsView, compare: compareView,
+  const body = {measure: measureView, sweep: sweepView, limits: limitsView, compare: compareView,
     verify: compareView, calibrate: calibrateView}[r.kind];
   return [head, body ? body(r) : h('pre', {}, JSON.stringify(r, null, 1))];
 }
@@ -776,6 +792,94 @@ function measureView(r) {
             h('td', {class: 'num'}, m.cv == null ? '–' : (100 * m.cv).toFixed(1) + ' %'),
             h('td', {class: 'dim'}, m.at_floor ? 'at noise floor' : ''));
         }))))];
+}
+
+// speed sweep: electrical orders against speed, laid over an earlier sweep
+const ORDER_SERIES = [['o1_um', 'order 1 (0.8 mm)', '#2196f3'], ['o2_um', 'order 2 (0.4 mm)', '#ff9800'],
+  ['o4_um', 'order 4 (full step)', '#4caf50']];
+function seriesChart(series, label) {
+  // series: [{color, dash, points: [{x, y}]}], x on a log scale
+  const W = 460, H = 190, L = 50, B = 34, T = 8, R = 10;
+  const all = series.flatMap(q => q.points).filter(p => p.y != null);
+  if (!all.length) return null;
+  const x0 = Math.log(Math.min(...all.map(p => p.x))), x1 = Math.log(Math.max(...all.map(p => p.x)));
+  const y1 = Math.max(...all.map(p => p.y)) * 1.1 || 1;
+  const X = v => L + (x1 === x0 ? 0.5 : (Math.log(v) - x0) / (x1 - x0)) * (W - L - R);
+  const Y = v => T + (1 - v / y1) * (H - T - B);
+  const ticks = [...new Set(all.map(p => p.x))].sort((a, b) => a - b);
+  return s('svg', {viewBox: `0 0 ${W} ${H}`, width: '100%', style: 'max-width:520px'},
+    s('line', {x1: L, x2: W - R, y1: H - B, y2: H - B, class: 'axis'}),
+    s('line', {x1: L, x2: L, y1: T, y2: H - B, class: 'axis'}),
+    s('text', {x: 4, y: T + 10}, fmt(y1, 3)), s('text', {x: 4, y: H - B}, '0'),
+    ticks.filter((v, i) => i % 2 === 0).map(v => s('text', {x: X(v), y: H - B + 13,
+      'text-anchor': 'middle'}, fmt(v))),
+    s('text', {x: W / 2, y: H - 4, 'text-anchor': 'middle'}, label),
+    series.map(q => {
+      const good = q.points.filter(p => p.y != null);
+      return s('g', {}, s('polyline', Object.assign({fill: 'none', stroke: q.color, 'stroke-width': 2,
+        points: good.map(p => X(p.x) + ',' + Y(p.y)).join(' ')},
+      q.dash ? {'stroke-dasharray': '5 4', opacity: 0.7} : {})),
+      q.dash ? null : good.map(p => s('circle', {cx: X(p.x), cy: Y(p.y), r: 3, fill: q.color})));
+    }));
+}
+async function setSweepRef(name) {
+  S.sweepRef = null;
+  if (name) {
+    try {
+      const r = await fetch(fileUrl(DATA + '/reports/' + name), {cache: 'no-store'});
+      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      S.sweepRef = Object.assign(await r.json(), {name});
+    } catch (e) {
+      alertError(name + ': ' + e.message);
+    }
+  }
+  renderReports();
+}
+function sweepView(r) {
+  const ref = S.sweepRef && S.sweepRef.name !== S.reportName ? S.sweepRef : null;
+  const others = S.reports.map(f => f.filename).filter(n => /^sweep-.*\.json$/.test(n) &&
+    n !== S.reportName).sort().reverse();
+  const pick = h('select', {onchange: e => setSweepRef(e.target.value)},
+    h('option', {value: ''}, 'nothing'),
+    others.map(n => h('option', {value: n, selected: ref && ref.name === n},
+      n.replace(/^sweep-|\.json$/g, ''))));
+  const delta = (now, was) => now == null || was == null || !was ? ''
+    : h('span', {class: 'small ' + (now < 0.95 * was ? 'better' : now > 1.05 * was ? 'worse' : 'dim')},
+      ' ' + pct(now / was - 1));
+  const cols = ['o1_um', 'o2_um', 'o4_um', 'vib_um', 'noise'];
+  return [h('div', {class: 'card'},
+    h('p', {}, 'Constant-speed passes at ', fmt(r.settings.accel), ' mm/s², accelerometer ',
+      r.settings.chip, '. Amplitudes are peak values of the line at each electrical order.'),
+    h('p', {class: 'noprint'}, 'Lay over an earlier sweep (dashed, "before"): ', pick),
+    ref ? h('p', {}, 'Changes are this sweep against ', ref.created, '.') : ''),
+  Object.entries(r.motors).map(([motor, m]) => {
+    const was = ref && ref.motors[motor];
+    const old = v => was && (was.rows.find(q => q.speed === v) || {});
+    const pts = (rows, k) => rows.filter(q => !q.skipped).map(q => ({x: q.speed, y: q[k]}));
+    const values = Object.entries(m.values || {}).map(([k, v]) => {
+      const b = was && (was.values || {})[k];
+      return k + ' ' + (b != null && b !== v ? fmt(b) + ' → ' : '') + fmt(v);
+    });
+    return h('div', {class: 'card'}, h('h3', {}, 'motor ' + motor + ', direction ' + m.direction),
+      values.length ? h('p', {class: 'small'}, values.join(', ')) : '',
+      h('p', {}, 'hum at standstill ', fmt(m.hum, 3), ' mm/s²', was ? delta(m.hum, was.hum) : ''),
+      h('p', {class: 'small'}, ORDER_SERIES.map(([, name, color]) =>
+        h('span', {style: 'color:' + color + ';margin-right:1em'}, '● ' + name))),
+      seriesChart(ORDER_SERIES.flatMap(([k, , color]) => [
+        {color, points: pts(m.rows, k)}, was ? {color, dash: true, points: pts(was.rows, k)} : null])
+        .filter(Boolean), 'vibration (µm) against path speed (mm/s)'),
+      seriesChart([{color: '#9c27b0', points: pts(m.rows, 'noise')},
+        was ? {color: '#9c27b0', dash: true, points: pts(was.rows, 'noise')} : null].filter(Boolean),
+      'noise 200–600 Hz (mm/s²) against path speed (mm/s)'),
+      h('table', {}, h('tr', {}, ['mm/s', 'belt mm/s', 'order 1 µm', 'order 2 µm', 'order 4 µm',
+        'all 20–200 Hz µm', 'noise mm/s²'].map(t => h('th', {}, t))),
+      m.rows.map(q => q.skipped
+        ? h('tr', {}, h('td', {class: 'num'}, fmt(q.speed)), h('td', {colspan: 6, class: 'dim'},
+          'skipped: ' + q.skipped))
+        : h('tr', {}, h('td', {class: 'num'}, fmt(q.speed)), h('td', {class: 'num'}, fmt(q.belt, 3)),
+          cols.map(k => h('td', {class: 'num'}, fmt(q[k], 3), was ? delta(q[k], (old(q.speed) || {})[k]) : '')),
+          q.problems && q.problems.length ? h('td', {class: 'worse small'}, q.problems.join('; ')) : ''))));
+  })];
 }
 
 function forest(metrics) {

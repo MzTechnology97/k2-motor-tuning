@@ -39,6 +39,7 @@ class Toolhead:
         self.accel = 4000.0
         self.accel_cap = None        # a motor that cannot deliver more
         self.ring = 0.0              # mm/s^2 at 60 Hz after each ramp
+        self.ripple = {}             # electrical order: um while cruising
         self.moves = []
         self.status = {"homed_axes": "xyz",
                        "axis_minimum": [-13.0, -6.5, -10.0, 0.0],
@@ -75,7 +76,7 @@ class Toolhead:
             scale = 1.0 if self.accel_cap is None else min(1, self.accel_cap
                                                            / a)
             self.moves.append((self.print_time, d[:2] / dist, t_acc, cruise,
-                               a * scale, self.ring))
+                               a * scale, self.ring, v))
             self.print_time += 2 * t_acc + cruise
         self.pos = new
 
@@ -90,10 +91,15 @@ class Client:
     def get_samples(self):
         t = np.arange(self.start, self.end, 1.0 / synth.RATE)
         acc = np.zeros((len(t), 2))
-        for t0, u, t_acc, cruise, a, ring in self.th.moves:
+        for t0, u, t_acc, cruise, a, ring, v in self.th.moves:
             if t0 < self.start - 2 or t0 > self.end:
                 continue
             prof = synth.commanded(t - t0, t_acc, cruise, t_acc, a)
+            belt = v * max(abs(u[0] + u[1]), abs(u[0] - u[1]))
+            on = (t >= t0 + t_acc) & (t < t0 + t_acc + cruise)
+            for order, um in self.th.ripple.items():
+                w = 2 * math.pi * belt * order / 0.8
+                prof[on] += um / 1000.0 * w * w * np.sin(w * t[on])
             prof += synth.ringing(t, (t0 + t_acc, t0 + 2 * t_acc + cruise),
                                   ring, 60.0)
             acc += np.outer(prof, u)
@@ -323,6 +329,30 @@ def test_measure_end_to_end(setup):
     assert printer.objects["gcode"].scripts[-1].endswith(
         "SQUARE_CORNER_VELOCITY=10.000")
     assert "report:" in gcmd.msgs[-1]
+
+
+def test_sweep_finds_the_electrical_orders(setup):
+    printer, plugin, tmp = setup
+    printer.th.ripple = {2: 10.0}
+    printer.motor.dumped = True
+    gcmd = GCmd(MOTOR="x", SPEEDS="12,25,290")
+    plugin.cmd_MOTOR_TUNING_SWEEP(gcmd)
+    rep = json.load(open(plugin.last_report))
+    m = rep["motors"]["x"]
+    assert m["direction"] == "mx"
+    slow, mid, fast = m["rows"]
+    for row in (slow, mid):
+        assert not row["problems"]
+        assert row["belt"] == pytest.approx(row["speed"] * math.sqrt(2))
+        assert row["o2_um"] == pytest.approx(10.0, rel=0.1)
+        assert row["o1_um"] < 1.5
+    assert "skipped" in fast            # no room for a long enough pass
+    assert m["hum"] is not None
+    assert m["values"]["spd_kp"] == 0.032
+    assert plugin.state == "idle"
+    assert "o2 um" in gcmd.msgs[-1]
+    with pytest.raises(CommandError, match="SPEEDS"):
+        plugin.cmd_MOTOR_TUNING_SWEEP(GCmd(SPEEDS="12,900"))
 
 
 def test_limits_stop_where_the_acceleration_falls_short(setup):

@@ -55,6 +55,27 @@ def limits_text(result):
     return "\n".join(out) + "\n"
 
 
+def sweep_text(result):
+    out = ["Motor tuning sweep %s" % result["created"]]
+    for motor, m in sorted(result["motors"].items()):
+        out += ["", "motor %s on direction %s, hum at standstill %s mm/s2"
+                % (motor, m["direction"], _num(m["hum"])),
+                "  %s" % ", ".join("%s %g" % kv
+                                   for kv in sorted(m["values"].items())),
+                "  %6s %6s %8s %8s %8s %8s %8s" % (
+                    "mm/s", "belt", "o1 um", "o2 um", "o4 um", "vib um",
+                    "noise")]
+        for r in m["rows"]:
+            if r.get("skipped"):
+                out.append("  %6g skipped: %s" % (r["speed"], r["skipped"]))
+                continue
+            out.append("  %6g %6.4g %8s %8s %8s %8s %8s%s" % (
+                r["speed"], r["belt"], _num(r["o1_um"]), _num(r["o2_um"]),
+                _num(r["o4_um"]), _num(r["vib_um"]), _num(r["noise"]),
+                "  " + "; ".join(r["problems"]) if r["problems"] else ""))
+    return "\n".join(out) + "\n"
+
+
 def _pct(v):
     return "-" if v is None else "%+.1f %%" % (100 * v)
 
@@ -110,7 +131,7 @@ def verify_text(result):
     return "\n".join(out + _comparison(result["summary"])) + "\n"
 
 
-TEXT = {"measure": measure_text, "limits": limits_text,
+TEXT = {"measure": measure_text, "limits": limits_text, "sweep": sweep_text,
         "compare": compare_text, "calibrate": calibrate_text,
         "verify": verify_text}
 

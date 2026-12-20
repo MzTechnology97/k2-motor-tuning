@@ -17,6 +17,13 @@ CLIP = 0.98 * 16 * 9806.65        # mm/s^2, near the chip's +-16 g range
 GAP_FACTOR = 3.0                  # a sample interval this many times the
                                   # median one is a gap
 MIN_SAMPLES = 32
+HUM_BAND = (150.0, 400.0)         # Hz, the motors' hum at standstill
+ELEC_MM = 0.8                     # belt travel per electrical cycle of the
+                                  # motor: 40 mm per turn, 50 pole pairs
+ORDERS = (1, 2, 4)                # electrical order, its second harmonic,
+                                  # and the full step
+ORDER_BAND = (8.0, 700.0)         # Hz, where an order's line is looked for
+LINE_SAMPLES = 400
 DISPLACEMENT = ("settle_um", "cruise_um", "rest_um")
 METRICS = DISPLACEMENT + ("hf", "ring_hz", "accel_ratio")
 
@@ -90,6 +97,39 @@ def peak_hz(seg, band):
         return None
     p = spec[sel].sum(axis=1)
     return float(f[sel][int(np.argmax(p))])
+
+
+def line_um(seg, hz, pad=8):
+    """The largest spectral line of the in-plane signal within 1.5 % of hz:
+    (peak amplitude as displacement in um, its frequency), or None."""
+    n = len(seg)
+    if n < LINE_SAMPLES:
+        return None
+    xy = seg[:, 1:3] - seg[:, 1:3].mean(axis=0)
+    w = np.hanning(n)
+    spec = np.fft.rfft(xy * w[:, None], n=pad * n, axis=0)
+    amp = np.sqrt((np.abs(spec) ** 2).sum(axis=1)) * 2.0 / w.sum()
+    f = np.fft.rfftfreq(pad * n, 1.0 / sample_rate(seg))
+    sel = (f > 0.985 * hz) & (f < 1.015 * hz)
+    if not np.any(sel):
+        return None
+    i = int(np.argmax(amp[sel]))
+    at = float(f[sel][i])
+    return 1000.0 * float(amp[sel][i]) / (2 * math.pi * at) ** 2, at
+
+
+def pass_metrics(seg, belt_speed):
+    """Metrics of a stretch at constant speed, the turning motor's belt at
+    belt_speed mm/s: the vibration at the motor's electrical orders, the
+    whole 20 to 200 Hz band, and the noise above it."""
+    m = {"vib_um": band_rms(seg, SETTLE_BAND, True),
+         "noise": band_rms(seg, HF_BAND, False)}
+    for order in ORDERS:
+        hz = belt_speed * order / ELEC_MM
+        got = (line_um(seg, hz)
+               if ORDER_BAND[0] <= hz <= ORDER_BAND[1] else None)
+        m["o%d_um" % order] = got[0] if got else None
+    return m
 
 
 def _rms(values):

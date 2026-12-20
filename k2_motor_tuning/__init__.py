@@ -24,6 +24,18 @@ ALL_DIRECTIONS = ("x", "y", "mx", "my")
 TUNE_SPEEDS = (50.0, 150.0, 300.0)
 TUNE_ACCEL = 10000.0
 WRITE_RUNS = ("compare", "calibrate", "verify")
+# constant-speed passes: path speeds on the motor's own diagonal. Chosen so
+# that the electrical orders cross the frame resonance and the full step
+# line stays in the accelerometer's range.
+SWEEP_SPEEDS = "8,10,12,15,20,25,30,40,60,80,100,150,200"
+PASS_ACCEL = 5000.0
+PASS_CRUISE = 4.0     # s, the longest stretch at constant speed
+PASS_TRIM = 0.2       # s left out after the ramp up and before the ramp down
+IDLE_DWELL = 1.5      # s; the controller drops to its idle gains 1 s after
+                      # the last step
+# the parameters today's findings single out, as the API names them
+SHOWN_VALUES = ("spd_kp", "spd_ki", "pos_kp", "leso_wp", "leso_ws", "cur_kp",
+                "zazen_gain_spd_kp")
 
 
 class K2MotorTuning:
@@ -56,6 +68,9 @@ class K2MotorTuning:
                 ("MOTOR_TUNING_MEASURE",
                  "Measure the motors' accelerometer signature and its "
                  "repeatability"),
+                ("MOTOR_TUNING_SWEEP",
+                 "Measure each motor's vibration at its electrical orders "
+                 "over a range of speeds"),
                 ("MOTOR_TUNING_LIMITS",
                  "TEST=velocity|accel|scv: step a limit up until a check "
                  "fails"),
@@ -348,6 +363,81 @@ class K2MotorTuning:
         path, _ = report.write(self.data_dir, result)
         self.last_report = path
         gcmd.respond_info(report.measure_text(result) + "report: %s" % path)
+
+    # -- constant-speed passes --------------------------------------------
+    def _pass(self, direction, speed):
+        """A pass forward and one back at constant speed. -> the mean of
+        their metrics, or why there are none."""
+        lo, hi = self._xy_limits()
+        plan, skipped = strokes.plan_block(
+            direction, [speed], PASS_ACCEL, self.center, lo, hi, self.margin,
+            want_cruise=PASS_CRUISE, min_cruise=1.0 + 2 * PASS_TRIM)
+        row = {"speed": speed,
+               "belt": strokes.motor_speed(direction, speed), "problems": []}
+        if not plan:
+            return dict(row, skipped=skipped[0]["reason"])
+        data, _, timed = self._capture(plan)
+        per = []
+        for st, t0 in timed:
+            a = t0 + st["t_acc"] + PASS_TRIM
+            b = t0 + st["t_acc"] + st["t_cruise"] - PASS_TRIM
+            probs = analysis.check_samples(
+                analysis.cut(data, a - 0.1, b + 0.1), a, b)
+            if probs:
+                row["problems"] += probs
+            else:
+                per.append(analysis.pass_metrics(analysis.cut(data, a, b),
+                                                 row["belt"]))
+        for k in ("o1_um", "o2_um", "o4_um", "vib_um", "noise"):
+            vals = [m[k] for m in per if m[k] is not None]
+            row[k] = sum(vals) / len(vals) if vals else None
+        return row
+
+    def _hum(self):
+        """Acceleration in the hum band at standstill, idle gains active."""
+        self.printer.lookup_object("toolhead").dwell(IDLE_DWELL)
+        data, still, _ = self._capture([])
+        return analysis.band_rms(analysis.cut(data, *still),
+                                 analysis.HUM_BAND, False)
+
+    def _shown_values(self, motor):
+        ax = ((self.motor_control.get_status(self.reactor.monotonic())
+               .get("params") or {}).get("axes") or {}).get(motor) or {}
+        values = ax.get("values") or {}
+        return {n: values[n] for n in SHOWN_VALUES
+                if values.get(n) is not None}
+
+    def cmd_MOTOR_TUNING_SWEEP(self, gcmd):
+        self._check_ready()
+        motors = self._motors(gcmd)
+        try:
+            speeds = [float(v) for v in
+                      gcmd.get("SPEEDS", SWEEP_SPEEDS).split(",")]
+        except ValueError:
+            raise gcmd.error("SPEEDS: comma separated mm/s values")
+        if not speeds or min(speeds) <= 0 or max(speeds) > 300:
+            raise gcmd.error("SPEEDS: between 0 and 300 mm/s")
+        result = {"format": store.FORMAT, "kind": "sweep",
+                  "created": store.stamp(),
+                  "settings": {"speeds": speeds, "accel": PASS_ACCEL,
+                               "center": self.center, "chip": self.chip_name},
+                  "motors": {}}
+        with self._run("sweep", gcmd, PASS_ACCEL, max(speeds)):
+            for i, motor in enumerate(motors):
+                d = strokes.MOTOR_DIRECTION[motor]
+                rows = []
+                for j, v in enumerate(speeds):
+                    self._check_stop()
+                    self._progress(gcmd, "motor %s at %g mm/s" % (motor, v),
+                                   i * len(speeds) + j,
+                                   len(motors) * len(speeds))
+                    rows.append(self._pass(d, v))
+                result["motors"][motor] = {
+                    "direction": d, "rows": rows, "hum": self._hum(),
+                    "values": self._shown_values(motor)}
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.sweep_text(result) + "report: %s" % path)
 
     def _limit_plans(self, test, value, dirs, rounds):
         lo, hi = self._xy_limits()

@@ -97,3 +97,23 @@ def test_check_samples():
     assert "range limit" in analysis.check_samples(clip, 0.0, 2.0)[0]
     assert "covers" in analysis.check_samples(data, 0.0, 3.0)[0]
     assert "returned" in analysis.check_samples(data[:5], 0.0, 1.0)[0]
+
+
+def test_line_and_pass_metrics():
+    t = np.arange(0, 3.0, 1.0 / synth.RATE)
+    data = np.zeros((len(t), 4))
+    data[:, 0] = t
+    belt = 17.0                                  # order 2 at 42.5 Hz
+    w = 2 * math.pi * belt * 2 / analysis.ELEC_MM
+    data[:, 1] = 0.006 * w * w * np.sin(w * t)   # 6 um on X
+    data[:, 2] = 0.008 * w * w * np.sin(w * t)   # 8 um on Y: 10 um in plane
+    um, hz = analysis.line_um(data, 42.5)
+    assert um == pytest.approx(10.0, rel=0.02)
+    assert hz == pytest.approx(42.5, abs=0.1)
+    m = analysis.pass_metrics(data, belt)
+    assert m["o2_um"] == pytest.approx(10.0, rel=0.02)
+    assert m["o1_um"] < 0.2 and m["o4_um"] < 0.2
+    assert m["vib_um"] == pytest.approx(10.0 / math.sqrt(2), rel=0.05)
+    # a line outside the search band, and too short a stretch
+    assert analysis.pass_metrics(data, 1.0)["o1_um"] is None
+    assert analysis.line_um(data[:100], 42.5) is None

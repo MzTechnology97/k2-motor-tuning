@@ -21,9 +21,10 @@ calibration runs of the day assumed the opposite and are void.
   on the diagonals, at 42 to 57 Hz. Blocks repeat within 1 to 8 %.
 - At constant speed the vibration sits on the motors' electrical orders, not
   on the pulley rotation (no 40 mm component). One electrical cycle is 0.8 mm
-  of belt. The second order (0.4 mm) is the largest: about 16 µm when a
-  motor runs at 12 mm/s of belt, where it meets the frame resonance near
-  42 Hz. The first order peaks at 4 to 6 µm around 25 to 30 mm/s.
+  of belt. The second order (0.4 mm) is the largest: about 16 µm at a path
+  speed of 12 mm/s on a motor's diagonal (17 mm/s of belt), where it meets
+  the frame resonance near 42 Hz. The first order peaks at 4 to 6 µm around
+  25 to 30 mm/s of path speed.
   Both motors behave alike.
 - Friction is even over the travel: 0.06 to 0.08 A at 100 mm/s. Near X min an
   elastic force of about 1 N pushes back over the last 80 mm, most likely the
@@ -69,7 +70,8 @@ criterion it is wrong; a measured delay would be the honest quantity.
 
 ## Which parameters matter
 
-A/B pairs on one motor, on its own diagonal, at 12, 25 and 100 mm/s. "Noise"
+A/B pairs on one motor, on its own diagonal, at path speeds of 12, 25 and
+100 mm/s. "Noise"
 is the acceleration in the 200 to 600 Hz band.
 
 | Change | Effect |
@@ -165,9 +167,9 @@ electrical order: an offset error does not produce it.
 
 ## What this means for the plugin
 
-The plugin measures ringing, cruise vibration, buzz and rest. It does not yet
-measure the electrical orders at several speeds, which is where the motor
-parameters show most, it has no homing check before keeping a speed loop
-gain, and its three steps of 10 % per run cannot reach the values kept here.
-Those three come next, then one command that runs baseline, tuning,
-verification and a before/after report.
+The plugin measures ringing, cruise vibration, buzz and rest, and since this
+day the electrical orders against speed (`MOTOR_TUNING_SWEEP`, not yet run on
+hardware). Its tuning still judges by ringing only, it has no homing check
+before keeping a speed loop gain, and its three steps of 10 % per run cannot
+reach the values kept here. Those come next, then one command that runs
+baseline, tuning, verification and a before/after report.

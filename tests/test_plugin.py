@@ -179,6 +179,7 @@ class Obj:
 class GCode:
     def __init__(self, th):
         self.th, self.commands, self.scripts, self.msgs = th, {}, [], []
+        self.homings, self.homing_fails_at = 0, None
 
     def register_command(self, name, func, desc=None):
         self.commands[name] = func
@@ -189,6 +190,10 @@ class GCode:
     def run_script_from_command(self, script):
         self.scripts.append(script)
         if script == "G28 X Y":
+            self.homings += 1
+            if self.homings == self.homing_fails_at:
+                self.th.status["homed_axes"] = ""
+                raise CommandError("No trigger on x after full movement")
             self.th.status["homed_axes"] = "xy" + (
                 "z" if "z" in self.th.status["homed_axes"] else "")
             self.th.pos[:2] = [0.0, 0.0]
@@ -353,6 +358,24 @@ def test_sweep_finds_the_electrical_orders(setup):
     assert "o2 um" in gcmd.msgs[-1]
     with pytest.raises(CommandError, match="SPEEDS"):
         plugin.cmd_MOTOR_TUNING_SWEEP(GCmd(SPEEDS="12,900"))
+
+
+def test_homing_check(setup):
+    printer, plugin, tmp = setup
+    gcmd = GCmd(COUNT=6)
+    plugin.cmd_MOTOR_TUNING_HOMING(gcmd)
+    rep = json.load(open(plugin.last_report))
+    assert (rep["ok"], rep["count"], rep["error"]) == (6, 6, None)
+    assert printer.objects["gcode"].homings == 6
+    assert "6 of 6" in gcmd.msgs[-1]
+    # a failure ends the check and is reported, not raised
+    printer.objects["gcode"].homing_fails_at = 9
+    gcmd = GCmd(COUNT=6)
+    plugin.cmd_MOTOR_TUNING_HOMING(gcmd)
+    rep = json.load(open(plugin.last_report))
+    assert rep["ok"] == 2 and "No trigger" in rep["error"]
+    assert "Do not keep" in gcmd.msgs[-1]
+    assert plugin.state == "idle"
 
 
 def test_limits_stop_where_the_acceleration_falls_short(setup):

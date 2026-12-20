@@ -523,6 +523,20 @@ function buildTuning() {
       }
     }, 'move', 'primary'));
 
+  const hCount = num('count', 20, {min: 1, max: 100});
+  const homing = h('div', {class: 'card'}, h('h2', {}, 'Homing check'),
+    h('p', {class: 'dim small'}, 'The K2 homes X and Y by detecting a motor stall, and a speed ' +
+      'loop gain that is too high makes that fail. Homes X and Y repeatedly with the values ' +
+      'the motors hold now: each time after fast moves, every second time also after a rest. ' +
+      'Stops at the first failure. Run it before keeping new gains, and once on a cold printer.'),
+    form([['homings', hCount]]),
+    button('Check homing…', async () => {
+      if (await confirmDialog('Homing check', h('p', {}, 'Homes X and Y ' + hCount.value +
+          ' times and moves fast across the bed in between. Z does not move.'), 'Start', BED)) {
+        gcode('MOTOR_TUNING_HOMING COUNT=' + hCount.value);
+      }
+    }, 'move'));
+
   const cMotor = motorSelect();
   const cParam = paramSelect(false);
   const cValue = num('value', '');
@@ -582,7 +596,7 @@ function buildTuning() {
         gcode('MOTOR_TUNING_VERIFY MOTOR=' + vMotor.value + ' PAIRS=' + vPairs.value);
       }
     }, 'move write', 'primary'));
-  $('tab-tuning').replaceChildren(h('div', {class: 'grid'}, sweep, measure, compare, calibrate, verify));
+  $('tab-tuning').replaceChildren(h('div', {class: 'grid'}, sweep, homing, measure, compare, calibrate, verify));
   showNow();
 }
 
@@ -768,13 +782,13 @@ async function openReport(name) {
 function reportView(r, name) {
   const base = DATA + '/reports/' + name.replace(/\.json$/, '');
   const head = h('div', {class: 'card'},
-    h('h2', {}, {measure: 'Measurement', sweep: 'Speed sweep', limits: 'Limit search', compare: 'Comparison',
+    h('h2', {}, {measure: 'Measurement', sweep: 'Speed sweep', homing: 'Homing check', limits: 'Limit search', compare: 'Comparison',
       calibrate: 'Calibration', verify: 'Verification'}[r.kind] || r.kind, ' ', r.created),
     h('div', {class: 'row noprint'},
       h('a', {href: fileUrl(base + '.json'), download: name}, 'JSON'),
       h('a', {href: fileUrl(base + '.txt'), download: name.replace(/json$/, 'txt')}, 'text'),
       button('Print / save as PDF', () => window.print())));
-  const body = {measure: measureView, sweep: sweepView, limits: limitsView, compare: compareView,
+  const body = {measure: measureView, sweep: sweepView, homing: homingView, limits: limitsView, compare: compareView,
     verify: compareView, calibrate: calibrateView}[r.kind];
   return [head, body ? body(r) : h('pre', {}, JSON.stringify(r, null, 1))];
 }
@@ -880,6 +894,14 @@ function sweepView(r) {
           cols.map(k => h('td', {class: 'num'}, fmt(q[k], 3), was ? delta(q[k], (old(q.speed) || {})[k]) : '')),
           q.problems && q.problems.length ? h('td', {class: 'worse small'}, q.problems.join('; ')) : ''))));
   })];
+}
+
+function homingView(r) {
+  return h('div', {class: 'card'},
+    h('p', {class: r.error ? 'worse' : 'better'}, r.ok + ' of ' + r.count + ' homings of X and Y passed'),
+    r.error ? h('p', {}, 'Stopped at the first failure: ', r.error, '. Do not keep these motor values.') : '',
+    Object.entries(r.values || {}).map(([m, v]) => h('p', {class: 'small'}, 'motor ' + m + ': ' +
+      Object.entries(v).map(([k, x]) => k + ' ' + fmt(x)).join(', '))));
 }
 
 function forest(metrics) {

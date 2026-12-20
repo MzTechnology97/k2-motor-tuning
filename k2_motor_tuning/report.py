@@ -76,6 +76,15 @@ def sweep_text(result):
     return "\n".join(out) + "\n"
 
 
+def homing_text(result):
+    out = ["Motor tuning homing check %s: %d of %d homings of X and Y passed"
+           % (result["created"], result["ok"], result["count"])]
+    if result["error"]:
+        out.append("stopped at the first failure: %s" % result["error"])
+        out.append("X and Y are not homed. Do not keep these motor values.")
+    return "\n".join(out) + "\n"
+
+
 def _pct(v):
     return "-" if v is None else "%+.1f %%" % (100 * v)
 
@@ -132,6 +141,7 @@ def verify_text(result):
 
 
 TEXT = {"measure": measure_text, "limits": limits_text, "sweep": sweep_text,
+        "homing": homing_text,
         "compare": compare_text, "calibrate": calibrate_text,
         "verify": verify_text}
 

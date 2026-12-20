@@ -33,6 +33,8 @@ PASS_CRUISE = 4.0     # s, the longest stretch at constant speed
 PASS_TRIM = 0.2       # s left out after the ramp up and before the ramp down
 IDLE_DWELL = 1.5      # s; the controller drops to its idle gains 1 s after
                       # the last step
+HOMING_SPEED = 600.0  # mm/s of the moves between two homings
+HOMING_IDLE = 3.0     # s at rest before every second homing
 # the parameters today's findings single out, as the API names them
 SHOWN_VALUES = ("spd_kp", "spd_ki", "pos_kp", "leso_wp", "leso_ws", "cur_kp",
                 "zazen_gain_spd_kp")
@@ -71,6 +73,9 @@ class K2MotorTuning:
                 ("MOTOR_TUNING_SWEEP",
                  "Measure each motor's vibration at its electrical orders "
                  "over a range of speeds"),
+                ("MOTOR_TUNING_HOMING",
+                 "COUNT=: home X and Y repeatedly, after fast moves and "
+                 "after rest"),
                 ("MOTOR_TUNING_LIMITS",
                  "TEST=velocity|accel|scv: step a limit up until a check "
                  "fails"),
@@ -438,6 +443,45 @@ class K2MotorTuning:
         path, _ = report.write(self.data_dir, result)
         self.last_report = path
         gcmd.respond_info(report.sweep_text(result) + "report: %s" % path)
+
+    # -- homing reliability -----------------------------------------------
+    def _homing_check(self, gcmd, count):
+        """Home X and Y count times: every homing follows fast moves, every
+        second one also a rest in which the controllers drop to their idle
+        gains. Stops at the first homing that fails. -> {count, ok, error}"""
+        th = self.printer.lookup_object("toolhead")
+        cx, cy = self.center
+        speed = min(HOMING_SPEED, self.cfg_max_velocity)
+        ok, error = 0, None
+        for i in range(count):
+            self._check_stop()
+            self._progress(gcmd, "homing %d of %d" % (i + 1, count), i, count)
+            try:
+                self.gcode.run_script_from_command("G28 X Y")
+            except self.printer.command_error as e:
+                error = str(e)
+                break
+            ok += 1
+            for dx in (-110.0, 110.0, 0.0):
+                th.manual_move([cx + dx, cy + dx, None], speed)
+            if i % 2:
+                th.dwell(HOMING_IDLE)
+            th.wait_moves()
+        return {"count": count, "ok": ok, "error": error}
+
+    def cmd_MOTOR_TUNING_HOMING(self, gcmd):
+        self._check_ready()
+        count = gcmd.get_int("COUNT", 20, minval=1, maxval=100)
+        th = self.printer.lookup_object("toolhead")
+        accel = th.get_status(self.reactor.monotonic())["max_accel"]
+        result = {"format": store.FORMAT, "kind": "homing",
+                  "created": store.stamp(),
+                  "values": {m: self._shown_values(m) for m in ("x", "y")}}
+        with self._run("homing", gcmd, accel, HOMING_SPEED):
+            result.update(self._homing_check(gcmd, count))
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.homing_text(result) + "report: %s" % path)
 
     def _limit_plans(self, test, value, dirs, rounds):
         lo, hi = self._xy_limits()

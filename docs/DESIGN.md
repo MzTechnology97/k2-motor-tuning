@@ -174,6 +174,11 @@ axis, homing once per comparison is enough and this drops to about 2 minutes.
 normally the saved stock values against the tuned ones, on all four
 directions.
 
+An independent check, outside this tool: the vibrations profile of
+[Wobblescope](https://github.com/mjonuschat/wobblescope) recorded with the
+stock values and again with the tuned ones. Both tools move the toolhead, so
+they never run at the same time.
+
 ## 4. Order of tuning, and bounds
 
 One parameter at a time, one motor at a time, in this order. For each

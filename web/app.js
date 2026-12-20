@@ -390,7 +390,7 @@ const paramView = {filter: '', writableOnly: false};
 function renderParams() {
   const tab = $('tab-parameters');
   const tbl = table();
-  const x = axes().x || {};
+  const x = axes().x || {}, y = axes().y || {};
   const names = Object.keys(tbl).length ? Object.keys(tbl) : Object.keys(x.values || {});
   const f = paramView.filter.toLowerCase();
   const rows = names.filter(n => {
@@ -400,11 +400,13 @@ function renderParams() {
   }).map(n => {
     const p = tbl[n] || {};
     const vx = ram('x', n), vy = ram('y', n);
-    const boot = ((x.boot || {})[n]);
-    return h('tr', {class: boot != null && vx != null && vx !== boot ? 'changed' : ''},
+    const boot = (x.boot || {})[n], bootY = (y.boot || {})[n];
+    const moved = (v, b) => b != null && v != null && v !== b;
+    return h('tr', {class: moved(vx, boot) || moved(vy, bootY) ? 'changed' : ''},
       h('td', {class: 'num'}, fmt(p.id)), h('td', {}, n, h('div', {class: 'dim small'}, p.unit || '')),
       h('td', {class: 'num'}, fmt(vx)), h('td', {class: 'num'}, fmt(vy)),
-      h('td', {class: 'num'}, fmt(((x.flash || {})[n]))), h('td', {class: 'num'}, fmt(boot)),
+      h('td', {class: 'num'}, fmt((x.flash || {})[n])), h('td', {class: 'num'}, fmt((y.flash || {})[n])),
+      h('td', {class: 'num'}, fmt(boot)), h('td', {class: 'num'}, fmt(bootY)),
       h('td', {}, p.writable ? fmt(p.min) + ' … ' + fmt(p.max) : h('span', {class: 'dim'}, 'read-only')),
       h('td', {}, p.level || ''),
       h('td', {}, p.writable && button('Edit', () => editParam(n, p), 'idle write')));
@@ -423,8 +425,8 @@ function renderParams() {
         'at power-on; start-up is what it runs after Kalico starts (the [motor_control] ' +
         'value, else flash). Orange rows differ from start-up. Bounds and levels come from ' +
         'Kalico\'s parameter API, which checks every write again.'),
-      names.length ? h('table', {}, h('tr', {}, ['id', 'name', 'X', 'Y', 'X flash', 'start-up',
-        'bounds', 'level', ''].map((t, i) => h('th', {class: i && i < 6 && i > 1 ? 'num' : ''}, t))), rows)
+      names.length ? h('table', {}, h('tr', {}, ['id', 'name', 'X', 'Y', 'X flash', 'Y flash',
+        'X start-up', 'Y start-up', 'bounds', 'level', ''].map((t, i) => h('th', {class: i > 1 && i < 8 ? 'num' : ''}, t))), rows)
         : h('p', {}, 'No values yet: press "Read parameters".')));
   const input = tab.querySelector('input[type=search]');
   if (S.focusSearch) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }

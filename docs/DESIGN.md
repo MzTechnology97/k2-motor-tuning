@@ -32,8 +32,10 @@ the factory values (for example spd_kp 0.028, spd_ki 6, current filter off
 at 6000 Hz); the values in use exist only because Kalico writes them at
 every start. PR #121 now has a table for version 587 (77 parameters per
 motor, names from that table, each with its `[motor_control]` key, which is
-what this tool uses); no write has been tried on it yet, and the facts below
-may differ in `081`.
+what this tool uses). Its first RAM write on the printer (2026-12-20, same
+value) read back correctly, raised no fault, did not move the encoder and
+took 0.93 s; after it X and Y were unhomed until `G28 X Y`, as this tool
+expects. The facts below may still differ in `081`.
 
 Telemetry at rest (API session, 2026-12-20): with the drives off, every
 controller variable (position, speed, id, iq reference and feedback) is

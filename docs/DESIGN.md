@@ -445,7 +445,13 @@ klipper-phase-correction's panel.
 
 ## 10. To be measured in the first hardware sessions
 
-- the real noise floor and the block-to-block spread of each metric;
+What the first day gave is in [FINDINGS.md](FINDINGS.md): the noise floor,
+which parameters matter, the current the motors use. It also shows that the
+order and bounds of section 4 need a revision: the electrical orders at
+constant speed are the better target, the observer poles and the current loop
+gain belong in the list, and a speed loop gain needs a homing check. Still
+open:
+
 - how long a write takes and how far the axis moves during it;
 - whether `accel_ratio` falls before a fault when the acceleration is stepped
   up in a small range;

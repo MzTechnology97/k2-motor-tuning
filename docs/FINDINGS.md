@@ -1,0 +1,116 @@
+# Findings on the reference printer
+
+One K2 Pro, about 6000 print hours, stock pulleys and motors, 2026-12-20.
+Controllers at 58 to 62 °C, bed lowered, Z not homed. These numbers describe
+this printer on this day; they are not recommended values for another one.
+
+Most of this was measured with a throw-away bench script, not with the
+plugin: constant-speed passes, randomised A/B pairs through Kalico's
+`MOTOR_PARAM_SET` and `G28 X Y`, and the controllers' own telemetry. The
+plugin does not have these measurements yet (see the end).
+
+## Which motor is which
+
+The controller that `[motor_control]` calls x turns alone on the (+1, -1)
+diagonal, y on (+1, +1). Measured with the speed telemetry. The first
+calibration runs of the day assumed the opposite and are void.
+
+## What the accelerometer shows at stock values
+
+- Ringing after acceleration and stop: 6 µm rms on X, 23 µm on Y, 17 to 26 µm
+  on the diagonals, at 42 to 57 Hz. Blocks repeat within 1 to 8 %.
+- At constant speed the vibration sits on the motors' electrical orders, not
+  on the pulley rotation (no 40 mm component). One electrical cycle is 0.8 mm
+  of belt. The second order (0.4 mm) is the largest: about 16 µm when a
+  motor runs at 12 mm/s of belt, where it meets the frame resonance near
+  42 Hz. The first order peaks at 4 to 6 µm around 25 to 30 mm/s.
+  Both motors behave alike.
+- Friction is even over the travel: 0.06 to 0.08 A at 100 mm/s. Near X min an
+  elastic force of about 1 N pushes back over the last 80 mm, most likely the
+  toolhead cable chain.
+
+## How much current the motors use
+
+Read from the controllers (their own amperes; the measurement spans about
+±1.65 A):
+
+| Move | Peak current |
+|---|---|
+| cruise at 300 to 560 mm/s | 0.10 to 0.13 A |
+| 300 mm/s, 20000 mm/s² | 0.20 to 0.30 A |
+| 560 mm/s on a diagonal, 30000 mm/s² | 0.44 to 0.46 A |
+| 800 mm/s on X or Y, 30000 mm/s² | 0.35 to 0.45 A |
+
+So the configured limits (800 mm/s, 20000 mm/s²) use about a fifth of the
+measurable range. Homing after every step of this climb found the endstops
+within 0.03 mm: no belt tooth skipped. Nothing above 800 mm/s or
+30000 mm/s² has been tried.
+
+## Which parameters matter
+
+A/B pairs on one motor, on its own diagonal, at 12, 25 and 100 mm/s. "Noise"
+is the acceleration in the 200 to 600 Hz band.
+
+| Change | Effect |
+|---|---|
+| speed loop kp 0.032 → 0.05 | second order -30 to -42 %, first order at 25 mm/s -22 to -34 %, ringing -22 to -32 %; noise at 25 mm/s +73 %, standstill hum up; nothing changes at 100 mm/s and above |
+| speed loop kp 0.06 | homing fails on X: the stall detection never triggers cleanly |
+| observer poles `leso_wp`, `leso_ws` 4000 → 6000 (at kp 0.05) | noise at 25 mm/s -30 % each, -46 % together; second order at 100 mm/s -16 % each |
+| observer poles 4000 → 2500 | clearly worse: noise +75 %, second order +44 % |
+| current loop kp 2.5 → 3.25 | noise at 25 mm/s -20 % |
+| position loop kp 300 → 400/450 | second order -11 to -14 % at low speed, slightly worse at 100 mm/s |
+| speed loop ki 5.5 → 8/12 | small and mixed |
+| current loop ki, current filter corner, `leso_wd`, `leso_z3k` | no clear effect |
+| current filter off | worse |
+| idle gain `zazen_gain_spd_kp` 0.7 → 0.45 (at kp 0.05) | standstill hum back to about the stock level |
+
+The stiffer speed loop is what reduces the motor's own vibration. Its cost
+is a loop closer to its stability margin at low speed, and that margin comes
+from delay: faster observer poles and a faster current loop give it back.
+Slower ones make it worse, so the extra noise is not amplified sensor noise.
+
+Three of these (`leso_wp`, `leso_ws`, current loop kp) gave their best result
+at the upper bound Kalico's API allows today. Whether more helps is open.
+
+## What was kept
+
+Written to `[motor_control]` for both motors after 20 of 20 homings (half
+right after 600 mm/s moves, half after idle) and a full measurement:
+
+| Key (per motor) | Stock | Kept |
+|---|---|---|
+| `controller_spd_loop_pid_param_kp` | 0.032 | 0.05 |
+| `controller_leso_param_wp` | 4000 | 6000 |
+| `controller_leso_param_ws` | 4000 | 6000 |
+| `controller_cur_loop_pid_param_kp` | 2.5 | 3.25 |
+| `zazen_param_zazen_gain_spd_kp` | 0.7 | 0.45 |
+
+Against stock: ringing 22 to 32 % lower, the second electrical order about
+35 % lower at low speed and about 60 % lower at 100 mm/s, noise in the 200 to
+600 Hz band back at the stock level, X resonance back near 52 Hz.
+
+## Not known yet
+
+- Homing with these gains on a cold printer. A failed `G28` is a failed
+  print start, so this matters more than any number above.
+- Whether Kalico reads the new keys back correctly at start-up (Klipper has
+  not been restarted since the write).
+- Any effect on a printed part. No print has been made with these values, and
+  input shaping has not been recalibrated.
+- The position lag during acceleration. The telemetry reads one signal per
+  request, so reference and feedback are never sampled together; medians of
+  20 to 60 µm come out, with artefacts of millimetres at high speed. Not
+  usable as it is.
+- Why the current needed to accelerate is three to five times lower than the
+  mass and the controller's plant gain suggest.
+- The limits above 800 mm/s and 30000 mm/s².
+- The worn pulleys of this printer may shape some of these results.
+
+## What this means for the plugin
+
+The plugin measures ringing, cruise vibration, buzz and rest. It does not yet
+measure the electrical orders at several speeds, which is where the motor
+parameters show most, it has no homing check before keeping a speed loop
+gain, and its three steps of 10 % per run cannot reach the values kept here.
+Those three come next, then one command that runs baseline, tuning,
+verification and a before/after report.

@@ -5,7 +5,10 @@ running [K2-OpenHost](https://mztechnology97.github.io/K2-OpenHost/) (Kalico on
 an external host), and a search for the printer's usable maximum velocity,
 acceleration and square corner velocity.
 
-> **Status: early development. First runs on one printer on 2026-12-20; no tuning result yet.**
+> **Status: early development. First results on one printer on 2026-12-20:
+> [docs/FINDINGS.md](docs/FINDINGS.md). Most of them were measured with a
+> bench script; the plugin does not yet measure what turned out to matter
+> (the motors' electrical orders at several speeds, homing reliability).**
 >
 > | Part | State |
 > |---|---|
@@ -169,12 +172,13 @@ server; Moonraker must allow that origin (`cors_domains`).
 
 - that the stroke timing lines up with the accelerometer data on the real
   printer (it does in the offline test with a simulated toolhead);
-- the noise floor and the repeatability of each metric;
 - whether the measured acceleration drops before a motor fault in the limit
   search. The motors' tracking error is not readable, so a limit search can
   still end in a motor fault, which shuts Kalico down;
-- every parameter read and write, the read-back, the homing after a write,
-  and whether a comparison can see the change of one step;
+- whether a comparison can see the change of one 10 % step: the first runs
+  had the motor diagonals swapped and were not repeated;
+- homing on a cold printer with a raised speed loop gain (0.06 fails warm on
+  the reference printer);
 - how long a comparison takes (estimate: about 4 minutes);
 - the web page against the real Moonraker and Kalico (status fields, the
   parameter table of the 587 firmware, the calibration steps).

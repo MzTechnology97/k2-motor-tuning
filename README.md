@@ -51,8 +51,9 @@ controllers.
   CoreXY kinematics. Parameter writes also need the motor parameter API of
   PR #121; without it the measurement and limit commands still work and the
   others refuse. The reference printer's motors report parameter version
-  587, which PR #121 does not write yet, so for now its parameter commands
-  refuse there too.
+  587; PR #121 has a table for it on its branch (read-only dumps done, no
+  write tested yet). With the Kalico the printer runs now, without PR #121,
+  the parameter commands refuse.
 - numpy in Kalico's Python environment (already there for input shaping).
 
 ## Install

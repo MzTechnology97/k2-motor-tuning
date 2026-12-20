@@ -30,8 +30,17 @@ match the `[motor_control]` start-up values (spd_kp 0.032, spd_ki 5.5,
 pos_kp 300, b0k 1, filter corner 8000 Hz, z3k 0). The motors' flash holds
 the factory values (for example spd_kp 0.028, spd_ki 6, current filter off
 at 6000 Hz); the values in use exist only because Kalico writes them at
-every start. Until the API has a table for version 587, it refuses writes
-on this printer, and the facts below may differ in `081`.
+every start. PR #121 now has a table for version 587 (77 parameters per
+motor, names from that table, each with its `[motor_control]` key, which is
+what this tool uses); no write has been tried on it yet, and the facts below
+may differ in `081`.
+
+Telemetry at rest (API session, 2026-12-20): with the drives off, every
+controller variable (position, speed, id, iq reference and feedback) is
+frozen; only the phase currents, temperature and voltage change. Anything
+measured from telemetry needs the drives enabled. Polling X, Y and E with
+all signals gives about 373 samples/s in total, because E is slow and the
+axes are polled in turn.
 
 | Fact | Consequence for the tool |
 |---|---|

@@ -22,12 +22,23 @@ over RS-485 through its `motor_control` module. The facts below come from a
 static analysis of the controller firmware; none was confirmed by a live
 experiment yet.
 
+The analysis covered firmware `mot2_002_071` (parameter version 583). A
+read-only dump on 2026-12-20 shows that the reference printer's X, Y and E
+controllers report parameter version 587 (the `mot2_002_081` layout). The
+six parameters this tool tunes have the same ids there, and their values
+match the `[motor_control]` start-up values (spd_kp 0.032, spd_ki 5.5,
+pos_kp 300, b0k 1, filter corner 8000 Hz, z3k 0). The motors' flash holds
+the factory values (for example spd_kp 0.028, spd_ki 6, current filter off
+at 6000 Hz); the values in use exist only because Kalico writes them at
+every start. Until the API has a table for version 587, it refuses writes
+on this printer, and the facts below may differ in `081`.
+
 | Fact | Consequence for the tool |
 |---|---|
 | The firmware accepts any value for any parameter. | Every bound lives in the tool, and the tool refuses anything outside its own table. |
 | A parameter write switches the motor's power stage off, re-initialises the controller and switches it on again. | Writes happen only at standstill, never in a print. The motor may settle by up to 0.1 mm while it is off *(estimate)*, so the axes are homed again after writes. |
 | A write to the controller's flash also stores other values that happen to be in its RAM. | The tool never writes flash. Tuned values live in RAM and in Kalico's `[motor_control]` configuration, which Kalico re-applies at every start. The tool writes kept values into that configuration file itself, after a backup of the file. |
-| The position error the controller sees is not readable, and its telemetry is slow (one value per request, roughly 100 to 250 per second in total *(estimate)*). | The accelerometer is the instrument. Telemetry is used only for slow quantities: current at constant acceleration, supply voltage, temperature. |
+| The position error the controller sees is not readable, and its telemetry is slow (one value per request; measured at standstill: about 580 per second in total on X and Y, about 220 on E). Whether the current and speed feedback signals follow the motor while it moves is not shown yet. | The accelerometer is the instrument. Telemetry is used only for slow quantities: current at constant acceleration, supply voltage, temperature. |
 | A motor fault on X or Y (tracking error above 0.3 rad = 1.9 mm of belt for 0.1 s, over-speed, over-current) makes Kalico shut down. | The limit search has to stop *before* a fault. A fault ends the run and needs a firmware restart. |
 | The feedback loops are soft (speed loop around 30 Hz *(estimate)*), in the same band as the frame resonances. | A gain change moves what input shaping sees. Input shaper calibration has to be repeated after tuning, and a profile is only valid together with its shaper settings. |
 | The extruder motor has different hardware, no tracking protection and sits behind another bus. | Out of scope. X and Y only. |

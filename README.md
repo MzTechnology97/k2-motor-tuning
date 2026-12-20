@@ -50,7 +50,9 @@ controllers.
   `[motor_control]`, `[resonance_tester]` with the nozzle accelerometer,
   CoreXY kinematics. Parameter writes also need the motor parameter API of
   PR #121; without it the measurement and limit commands still work and the
-  others refuse.
+  others refuse. The reference printer's motors report parameter version
+  587, which PR #121 does not write yet, so for now its parameter commands
+  refuse there too.
 - numpy in Kalico's Python environment (already there for input shaping).
 
 ## Install

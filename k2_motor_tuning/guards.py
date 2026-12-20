@@ -31,6 +31,7 @@ def busy_reason(print_state, sd_active, homed_axes, motor_status):
         return "a print is %s" % print_state
     if sd_active:
         return "a print file is being run"
-    if homed_axes is not None and any(a not in homed_axes for a in "xyz"):
-        return "home all axes first (G28)"
+    # Z need not be homed: then the strokes run at the current height
+    if homed_axes is not None and any(a not in homed_axes for a in "xy"):
+        return "home X and Y first (G28 X Y)"
     return motor_problem(motor_status)

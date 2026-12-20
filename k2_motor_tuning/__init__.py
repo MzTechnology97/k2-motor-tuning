@@ -161,7 +161,9 @@ class K2MotorTuning:
 
     def _go_start(self):
         th = self.printer.lookup_object("toolhead")
-        th.manual_move([None, None, self.z_height], Z_SPEED)
+        # with Z not homed, Z never moves: the strokes run where it is
+        if "z" in th.get_status(self.reactor.monotonic())["homed_axes"]:
+            th.manual_move([None, None, self.z_height], Z_SPEED)
         th.manual_move(list(self.center), TRAVEL_SPEED)
 
     def _home_xy(self):

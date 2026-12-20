@@ -219,8 +219,8 @@ function blocker(need) {
   const ps = (S.status.print_stats || {}).state;
   if (ps === 'printing' || ps === 'paused') return 'a print is ' + ps;
   const homed = (S.status.toolhead || {}).homed_axes || '';
-  if (need.includes('move') && ![...'xyz'].every(a => homed.includes(a))) {
-    return 'home all axes first';
+  if (need.includes('move') && ![...'xy'].every(a => homed.includes(a))) {
+    return 'home X and Y first';
   }
   if (need.includes('api') && !S.api) return 'needs Kalico\'s motor parameter API (PR #121)';
   if (need.includes('write')) return apiProblem();
@@ -246,8 +246,9 @@ function confirmDialog(title, body, okText, mustTick) {
   });
 }
 const BED = 'The bed is clear and nothing can hit the toolhead';
-const MOVES = h('p', {}, 'The toolhead moves at the bed centre, at the plugin\'s ' +
-  'z_height, along X, Y and the two diagonals.');
+const MOVES = h('p', {}, 'The toolhead moves at the bed centre along X, Y and the ' +
+  'two diagonals: at the plugin\'s z_height when Z is homed, else at the current ' +
+  'height without moving Z.');
 
 // -- header, alerts, run card -----------------------------------------------
 function alertError(text, info) {
@@ -274,7 +275,7 @@ function updateUi() {
     chip('Klipper ' + (S.klippy || '?'), S.klippy === 'ready' ? 'good' : 'bad'),
     chip(m ? 'plugin ' + m.state : 'plugin missing', m ? (m.state === 'idle' ? 'good' : 'warn') : 'bad'),
     chip('print ' + (ps || '?'), ps === 'printing' || ps === 'paused' ? 'warn' : ''),
-    chip('homed ' + (homed || 'none'), homed.length === 3 ? 'good' : 'warn'),
+    chip('homed ' + (homed || 'none'), homed.includes('x') && homed.includes('y') ? 'good' : 'warn'),
     chip(mc.motor_ready ? 'motors ready' : 'motors not ready', mc.motor_ready ? 'good' : 'bad'),
     chip(apiProblem() ? 'writes off' : 'writes on', apiProblem() ? 'warn' : 'good'));
   for (let i = gated.length; i--;) if (!gated[i][0].isConnected) gated.splice(i, 1);

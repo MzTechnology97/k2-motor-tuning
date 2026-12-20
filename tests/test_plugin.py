@@ -183,7 +183,8 @@ class GCode:
     def run_script_from_command(self, script):
         self.scripts.append(script)
         if script == "G28 X Y":
-            self.th.status["homed_axes"] = "xyz"
+            self.th.status["homed_axes"] = "xy" + (
+                "z" if "z" in self.th.status["homed_axes"] else "")
             self.th.pos[:2] = [0.0, 0.0]
             return
         for part in script.split()[1:]:
@@ -356,13 +357,22 @@ def test_limits_record_a_motor_fault(setup):
     assert plugin.state == "idle"
 
 
+def test_measure_without_z_homed_keeps_z(setup):
+    printer, plugin, tmp = setup
+    printer.th.status["homed_axes"] = "xy"
+    printer.th.pos[2] = 123.0
+    plugin.cmd_MOTOR_TUNING_MEASURE(GCmd(REPEATS=2, DIRECTION="x"))
+    assert printer.th.pos[2] == 123.0
+    assert not json.load(open(plugin.last_report))["blocks"][0]["problems"]
+
+
 def test_refusals(setup):
     printer, plugin, tmp = setup
     printer.print_state = "printing"
     with pytest.raises(CommandError, match="print"):
         plugin.cmd_MOTOR_TUNING_MEASURE(GCmd())
     printer.print_state = "standby"
-    printer.th.status["homed_axes"] = "xy"
+    printer.th.status["homed_axes"] = "xz"
     with pytest.raises(CommandError, match="home"):
         plugin.cmd_MOTOR_TUNING_LIMITS(GCmd(TEST="velocity"))
     printer.th.status["homed_axes"] = "xyz"

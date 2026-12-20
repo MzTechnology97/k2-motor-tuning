@@ -151,7 +151,10 @@ server; Moonraker must allow that origin (`cors_domains`).
 ## Rules it follows
 
 - Every command except the status is refused while a print is running or
-  paused, without homed axes, or while a motor reports a fault or runs hot.
+  paused, without homed X and Y, or while a motor reports a fault or runs
+  hot. With Z homed, strokes run at `z_height`; with Z not homed, Z never
+  moves and the strokes run at the current height (the bed must then be low
+  enough for the nozzle to clear anything on it).
 - Input shaping is off and `minimum_cruise_ratio` is 0 during strokes, as in
   Kalico's own resonance test; both are restored afterwards.
 - Limit caps: 1000 mm/s path speed, 1200 mm/s at either motor,

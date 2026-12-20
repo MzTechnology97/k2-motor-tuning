@@ -84,7 +84,8 @@ def test_guards():
                                             OK_MOTORS)
     assert "paused" in guards.busy_reason("paused", False, "xyz", OK_MOTORS)
     assert "file" in guards.busy_reason("standby", True, "xyz", OK_MOTORS)
-    assert "home" in guards.busy_reason("standby", False, "xy", OK_MOTORS)
+    assert "home" in guards.busy_reason("standby", False, "xz", OK_MOTORS)
+    assert guards.busy_reason("standby", False, "xy", OK_MOTORS) is None
     assert "not ready" in guards.motor_problem({"motor_ready": False})
     fault = dict(OK_MOTORS, faults={"y": {"error_code": 256}})
     assert "256" in guards.motor_problem(fault)

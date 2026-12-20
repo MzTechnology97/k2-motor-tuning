@@ -13,8 +13,8 @@ acceleration and square corner velocity.
 > | Part | State |
 > |---|---|
 > | Measurement (`MOTOR_TUNING_MEASURE`) | ran on the reference printer: 12 blocks in 2 minutes, most metrics repeat within 1 to 8 % |
-> | Speed sweep (`MOTOR_TUNING_SWEEP`) | new, tested offline against a simulated toolhead only; the same measurement was made by hand with a bench script on the reference printer |
-> | Homing check (`MOTOR_TUNING_HOMING`) | new, tested offline only; the same check was run by hand on the reference printer |
+> | Speed sweep (`MOTOR_TUNING_SWEEP`) | run on the reference printer on both motors, twice with the kept values and once with stock; its numbers agree with the bench script used before. Sweeps taken hours apart differ by up to 30 % on a line, so compare sweeps taken one after the other |
+> | Homing check (`MOTOR_TUNING_HOMING`) | run on the reference printer: 20 of 20 twice |
 > | Limit search (`MOTOR_TUNING_LIMITS`) | the acceleration test ran once on the reference printer and stopped at 17500 mm/s², for a reason that is not a motor limit: its pass criterion needs rework ([findings](docs/FINDINGS.md)). Velocity and corner tests: offline on synthetic data only |
 > | Installer and update manager entry | written, tested against a fake Kalico tree |
 > | Parameter backup, restore, A/B comparison, tuning, verification | ran on the reference printer with Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), merged): writes, re-homing, backups and the configuration write work. Those first runs had the two motor diagonals swapped (fixed since), so they say nothing about the parameters |

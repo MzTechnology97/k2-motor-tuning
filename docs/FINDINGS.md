@@ -167,6 +167,33 @@ input shaping on, the accelerometer does not see the corner speed. The motors
 do not limit it in this range; the value has to come from printed corners.
 The plugin now says so instead of recommending the highest value.
 
+## Faster observers and current loop: tried, not kept
+
+With the bounds of the parameter API raised, on motor X, four A/B pairs each
+against the kept set:
+
+| Change | Better | Not better |
+|---|---|---|
+| Observers 6000 to 8000 | order 2 at 100 mm/s -15 %, noise -7 to -10 % | order 1, hum |
+| Observers 6000 to 10000 | order 1 at 25 mm/s -15 %, order 2 at 100 mm/s -16 % | the order 2 peak at 12 mm/s; hum +8 % (inside its interval) |
+| Current loop gain 3.25 to 4.0 | noise at 25 mm/s -7 % | everything else |
+| All three | order 1 -16 to -18 %, order 2 at 100 mm/s -18 % | the peak at 12 mm/s; rest vibration below 200 Hz +7 % |
+
+Observers at 10000 then went on both motors: homing passed 20 of 20, the
+position lag did not change, ringing after acceleration did not change (+1 to
++5 %), noise fell 6 % on the diagonals. But a plugin sweep at 10000 did not
+show the gain on order 1 (motor X 3.2 to 4.1 µm at 25 mm/s, motor Y 3.8 to
+3.5 µm) against the sweep at 6000 taken an hour and a half earlier.
+
+Not kept. The largest line does not move, the one gain that is more than
+noise is about half a micron on one line, it did not show in a second kind of
+measurement, and 10000 is the edge of what was tried. The observers stay at
+6000 and the current loop gain at 3.25.
+
+Two sweeps taken hours apart differ by up to 30 % on a single line with
+nothing changed in between that should matter. A comparison of two sets of
+values needs sweeps taken in turns, A B B A, the way the A/B pairs are.
+
 ## The position loop gain is a candidate, not a result
 
 A lower position loop gain rings less after acceleration and stop, on all
@@ -217,8 +244,9 @@ electrical order: an offset error does not produce it.
 ## What this means for the plugin
 
 The plugin measures ringing, cruise vibration, buzz and rest, and since this
-day the electrical orders against speed (`MOTOR_TUNING_SWEEP`, not yet run on
-hardware). Its tuning still judges by ringing only, it has no homing check
+day the electrical orders against speed (`MOTOR_TUNING_SWEEP`) and repeated
+homing (`MOTOR_TUNING_HOMING`), both run on this printer. Its tuning still judges by ringing only, it has no homing check
 before keeping a speed loop gain, and its three steps of 10 % per run cannot
-reach the values kept here. Those come next, then one command that runs
+reach the values kept here. A before/after comparison must take its sweeps
+in turns, not hours apart. Those come next, then one command that runs
 baseline, tuning, verification and a before/after report.

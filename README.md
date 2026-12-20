@@ -13,7 +13,7 @@ acceleration and square corner velocity.
 > | Limit search (`MOTOR_TUNING_LIMITS`) | written, tested offline on synthetic data only |
 > | Installer and update manager entry | written, tested against a fake Kalico tree |
 > | Parameter backup, restore, A/B comparison, tuning, verification | written, tested offline against a fake parameter API only; needs Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), not merged, not tested on a printer either) |
-> | Mainsail panel | later |
+> | Web page in Mainsail's sidebar (`web/`) | written, tried only in a browser against a simulated Moonraker; its installer tested against a copy of an nginx site |
 
 ## What it is meant to do
 
@@ -90,6 +90,7 @@ and the entry.
 | `MOTOR_TUNING_COMPARE MOTOR=x\|y PARAM= VALUE= [PAIRS=5] [EXPERIMENTAL=1]` | A/B pairs of the current value and VALUE on the motor's own diagonal; keeps VALUE (in RAM and in `[motor_control]`) only if its target metric is better and nothing is worse |
 | `MOTOR_TUNING_CALIBRATE MOTOR=x\|y [PARAM=] [PAIRS=5] [EXPERIMENTAL=1]` | The comparison above, one step at a time, for each parameter in turn; saves `profile-<motor>.json` |
 | `MOTOR_TUNING_VERIFY MOTOR=x\|y [PAIRS=5]` | Stock values against the profile on all four directions; changes nothing |
+| `MOTOR_TUNING_SET MOTOR=x\|y\|xy PARAM= VALUE= [SAVE=1] [EXPERIMENTAL=1]` | Writes one parameter by hand: any the parameter API allows, within the API's bounds (its experimental and expert levels need `EXPERIMENTAL=1`); saves a backup first; `SAVE=1` also puts the value into `[motor_control]` |
 | `MOTOR_TUNING_RESTORE [MOTOR=x\|y\|xy] [FROM=stock\|boot\|<backup file>]` | Writes the stock or a backup's values back to the motors and into `[motor_control]`; `FROM=boot` puts back the values the motors get at start-up |
 
 `PARAM` is one of `spd_kp`, `spd_ki`, `pos_kp`, `leso_b0k`,
@@ -103,6 +104,48 @@ after the current stroke; an emergency stop always works.
 
 Reports are written to `~/printer_data/config/k2_motor_tuning/reports/`
 (JSON and text). Each limit step is on disk before the next one starts.
+
+## Web page
+
+```bash
+~/k2-motor-tuning/web/install-panel.sh       # asks for the sudo password
+~/k2-motor-tuning/web/install-panel.sh -u    # removes it
+```
+
+The script adds `location ^~ /server/k2-motor-tuning/` (an include of
+`/etc/nginx/snippets/k2-motor-tuning.conf`) to Mainsail's nginx site after a
+dated copy of it, checks and reloads nginx (and puts the site back if nginx
+refuses it), and adds "Motor tuning" to Mainsail's sidebar through
+`~/printer_data/config/.theme/navi.json`. The page is served from the
+checkout, so the update manager updates it with the plugin. It needs no
+build and loads nothing from the internet.
+
+The page talks to Moonraker like Mainsail does and only sends the commands
+above, Kalico's `MOTOR_*` commands and `G28`; everything that moves the
+printer or writes a motor is behind a confirmation. Tabs:
+
+- **Overview**: both motors' faults, controller temperatures, parameter
+  version, the tuned parameters now and at start-up, the saved stock values
+  and profiles.
+- **Parameters**: every parameter the API knows with its RAM, flash and
+  start-up value, bounds and level; edit the writable ones
+  (`MOTOR_TUNING_SET`), restore stock or start-up values.
+- **Tuning** and **Limits**: forms for the measurement, comparison,
+  calibration, verification and limit search, with the current run's
+  progress and a stop button on every tab.
+- **Motor calibration**: Creality's own `MOTOR_CALIBRATE` for X and Y in its
+  two steps, the electrical offsets and their residuals, the start-up check
+  and whether it blocks homing (`MOTOR_ACCEPT_CALIBRATION`), `MOTOR_STATUS`,
+  clearing faults and the fault history. This calibration finds the angle
+  between each motor's encoder and rotor; it is not an endstop calibration,
+  but homing depends on it, because the K2 homes X and Y on a motor stall.
+- **Reports**: every report with its charts (change and 95 % interval per
+  metric, metrics against the limit steps), JSON and text download, and
+  print or save as PDF.
+- **Console**: the G-code answers since the page opened.
+
+For development, open `web/index.html?moonraker=<printer>:7125` from any web
+server; Moonraker must allow that origin (`cors_domains`).
 
 ## Rules it follows
 
@@ -129,7 +172,9 @@ Reports are written to `~/printer_data/config/k2_motor_tuning/reports/`
   still end in a motor fault, which shuts Kalico down;
 - every parameter read and write, the read-back, the homing after a write,
   and whether a comparison can see the change of one step;
-- how long a comparison takes (estimate: about 4 minutes).
+- how long a comparison takes (estimate: about 4 minutes);
+- the web page against the real Moonraker and Kalico (status fields, the
+  parameter table of the 587 firmware, the calibration steps).
 
 Experienced users only, at your own risk: wrong motor parameters and limit
 searches can damage the printer. Read the K2-OpenHost
@@ -139,7 +184,7 @@ searches can damage the printer. Read the K2-OpenHost
 
 ```bash
 python -m pytest -q          # needs numpy and pytest
-bash tests/test_install.sh   # as a normal user
+bash tests/test_install.sh   # as a normal user; also tests web/install-panel.sh
 ```
 
 ## License

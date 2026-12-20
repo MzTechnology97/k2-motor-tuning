@@ -29,6 +29,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Syntax
-        run: bash -n install.sh && bash -n tests/test_install.sh
+        run: bash -n install.sh && bash -n web/install-panel.sh && bash -n tests/test_install.sh
       - name: Installer
         run: bash tests/test_install.sh

@@ -35,3 +35,31 @@ rmdir "$T/klipper/klippy/plugins/k2_motor_tuning"
 rmdir "$T/klipper/klippy/plugins"
 if "$REPO/install.sh" > /dev/null 2>&1; then fail "installed without plugins/"; fi
 echo "install.sh: ok"
+
+# web/install-panel.sh against a copy of a Mainsail nginx site
+SITE="$T/mainsail"
+printf 'server {\n    root /x;\n    location / {\n        try_files $uri /index.html;\n    }\n}\n' > "$SITE"
+cp "$SITE" "$T/site.orig"
+printf '[{"title": "Other", "href": "/other/"}]' > "$T/navi.json"
+export NGINX_SITE="$SITE" SNIPPET="$T/snippet.conf" NAVI="$T/navi.json" \
+    SUDO="" NGINX_CHECK=true NGINX_RELOAD=true
+"$REPO/web/install-panel.sh" > /dev/null
+"$REPO/web/install-panel.sh" > /dev/null                # twice is harmless
+[ "$(grep -c "include $T/snippet.conf;" "$SITE")" = 1 ] || fail "include"
+[ "$(grep -n 'include' "$SITE" | cut -d: -f1)" -lt \
+  "$(grep -n 'location / {' "$SITE" | cut -d: -f1)" ] || fail "include order"
+grep -qF "alias $REPO/web/;" "$T/snippet.conf" || fail "snippet"
+python3 -c 'import json,sys; i=json.load(open(sys.argv[1])); assert [x["href"] for x in i] == ["/other/", "/server/k2-motor-tuning/"], i' \
+    "$T/navi.json" || fail "navi"
+ls "$SITE".k2mt-*.bak > /dev/null || fail "site backup"
+"$REPO/web/install-panel.sh" -u > /dev/null
+cmp -s "$SITE" "$T/site.orig" || fail "site not restored"
+[ ! -e "$T/snippet.conf" ] || fail "snippet left"
+python3 -c 'import json,sys; assert len(json.load(open(sys.argv[1]))) == 1' \
+    "$T/navi.json" || fail "navi entry left"
+# nginx refusing the change puts the site back
+if NGINX_CHECK=false "$REPO/web/install-panel.sh" > /dev/null 2>&1; then
+    fail "installed although nginx refused"
+fi
+cmp -s "$SITE" "$T/site.orig" || fail "site not restored after a refusal"
+echo "web/install-panel.sh: ok"

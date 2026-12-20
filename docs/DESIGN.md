@@ -297,10 +297,14 @@ the next start says the run was interrupted.
    There is no override.
 7. **Hard bounds.** A write is refused unless the parameter is in the table
    of section 4, the value is inside its bounds and within three steps of the
-   value the run started with. The API's own bounds apply on top.
+   value the run started with. The API's own bounds apply on top. A change
+   by hand (`MOTOR_TUNING_SET`, the page's Parameters tab) is not a tuning
+   step: it may write any parameter the API allows, within the API's bounds
+   and levels only, after the same backup, and goes into `[motor_control]`
+   only when asked (`SAVE=1`).
 8. **Read back.** A write counts only when the value read back equals the
    value written. A mismatch stops the run and restores.
-9. **Stop.** A stop request (a webhook, later a button in the panel) ends the
+9. **Stop.** A stop request (a webhook, or the page's stop button) ends the
    run after the current stroke and restores. An emergency stop works as
    always.
 10. **Preconditions for moving.** All axes homed, the configured limits
@@ -390,12 +394,17 @@ docs/
 
 Commands: `MOTOR_TUNING_STATUS`, `MOTOR_TUNING_MEASURE`,
 `MOTOR_TUNING_LIMITS`, and with the API `MOTOR_TUNING_BACKUP`,
-`MOTOR_TUNING_RESTORE`, `MOTOR_TUNING_COMPARE`, `MOTOR_TUNING_CALIBRATE`,
-`MOTOR_TUNING_VERIFY`.
+`MOTOR_TUNING_RESTORE`, `MOTOR_TUNING_SET`, `MOTOR_TUNING_COMPARE`,
+`MOTOR_TUNING_CALIBRATE`, `MOTOR_TUNING_VERIFY`.
 
-Later, not in this version: a Mainsail panel (progress, reports, buttons).
-The plugin's status object carries everything such a panel needs, so it can
-be added without touching the measurement code.
+The web page (`web/`, one HTML file, one script, one style sheet, no build)
+is served by nginx at `/server/k2-motor-tuning/` and linked from Mainsail's
+sidebar. It reads `k2_motor_tuning` (state, progress, last report) and
+`motor_control` (params, param_api, faults, temperatures, readiness) through
+Moonraker's subscription, reads reports through Moonraker's file API and
+sends G-code; it has no logic of its own that moves or writes anything.
+The idea of a standalone page under `/server/` comes from
+klipper-phase-correction's panel.
 
 ## 9. Decisions (2026-12-19)
 

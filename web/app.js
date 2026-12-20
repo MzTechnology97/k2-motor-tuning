@@ -362,8 +362,9 @@ function renderOverview() {
       button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
       button('Save a backup', () => gcode('MOTOR_TUNING_BACKUP'), 'idle write'),
       button('Plugin status', () => { showTab('console'); gcode('MOTOR_TUNING_STATUS'); }),
-      button('Home all (G28)', async () => {
-        if (await confirmDialog('Home all axes', h('p', {}, 'Runs G28.'), 'Home')) gcode('G28');
+      button('Home X and Y', async () => {
+        if (await confirmDialog('Home X and Y', h('p', {}, 'Runs G28 X Y; Z is not homed ' +
+            'and does not move.'), 'Home', BED)) gcode('G28 X Y');
       }, 'idle')),
     h('p', {class: 'dim small'}, 'Reading the parameters holds the G-code queue for a ' +
       'few seconds and is refused during a print.'),

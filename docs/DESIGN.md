@@ -35,14 +35,20 @@ motor, names from that table, each with its `[motor_control]` key, which is
 what this tool uses). Its first RAM write on the printer (2026-12-20, same
 value) read back correctly, raised no fault, did not move the encoder and
 took 0.93 s; after it X and Y were unhomed until `G28 X Y`, as this tool
-expects. The facts below may still differ in `081`.
+expects. A real change (X pos_kp 300 to 280) and `MOTOR_PARAM_RESTORE`
+worked too, without a fault. The facts below may still differ in `081`.
 
 Telemetry at rest (API session, 2026-12-20): with the drives off, every
 controller variable (position, speed, id, iq reference and feedback) is
 frozen; only the phase currents, temperature and voltage change. Anything
 measured from telemetry needs the drives enabled. Polling X, Y and E with
 all signals gives about 373 samples/s in total, because E is slow and the
-axes are polled in turn.
+axes are polled in turn. Telemetry reads one signal per request, so a
+position reference and its feedback are about 1.7 ms apart; at speed that
+is about 0.08 rad, as large as the effect of a gain change. Tracking error
+is therefore not computed from telemetry; the accelerometer decides. The
+`081` firmware's 10-tick buffers (commands 0x15/0x16) could give it later,
+once the API exposes them.
 
 | Fact | Consequence for the tool |
 |---|---|

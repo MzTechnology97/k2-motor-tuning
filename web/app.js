@@ -332,7 +332,7 @@ function renderOverview() {
     const t = (mc.temperatures || {})[axis] || {};
     const a = axes()[axis] || {};
     return h('div', {class: 'card'},
-      h('h2', {}, 'Motor ' + axis + (axis === 'x' ? ' (diagonal +X+Y)' : ' (diagonal +X−Y)')),
+      h('h2', {}, 'Motor ' + axis + (axis === 'x' ? ' (diagonal +X−Y)' : ' (diagonal +X+Y)')),
       h('div', {}, 'fault: ', f.error_code || f.warning_code ? h('span', {class: 'worse'},
         [...(f.error_labels || []), ...(f.warning_labels || [])].join(', ') ||
         'error ' + f.error_code + ', warning ' + f.warning_code) : 'none'),
@@ -482,8 +482,8 @@ function dirChecks(defaults) {
 }
 const checked = el => [...el.querySelectorAll('input:checked')].map(i => i.value).join(',');
 function motorSelect() {
-  return h('select', {}, h('option', {value: 'X'}, 'X (diagonal +X+Y)'),
-    h('option', {value: 'Y'}, 'Y (diagonal +X−Y)'));
+  return h('select', {}, h('option', {value: 'X'}, 'X (diagonal +X−Y)'),
+    h('option', {value: 'Y'}, 'Y (diagonal +X+Y)'));
 }
 function paramSelect(withAll) {
   return h('select', {}, withAll && h('option', {value: ''}, 'all five, in order'),

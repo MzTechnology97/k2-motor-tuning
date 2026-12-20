@@ -70,11 +70,18 @@ off limits until a measurement settles it, for example the phase resistance
 measured with the motor unplugged.
 
 Motor naming: "motor x" is the controller Kalico calls `x` (bus address
-0x81), driven by `stepper_x`; "motor y" is `y` (0x82), driven by `stepper_y`.
-On this CoreXY machine motor x alone moves the toolhead along the (+1, +1)
-diagonal and motor y alone along (+1, −1). A move along X or Y turns both.
-This mapping follows from the configuration; the first hardware session
-checks it.
+0x81) and "motor y" is `y` (0x82). On the reference K2 Pro motor x alone
+moves the toolhead along the (+1, −1) diagonal and motor y alone along
+(+1, +1). A move along X or Y turns both. This is measured: with speed
+telemetry on both controllers, a stroke along (+1, +1) at 300 mm/s gave
+67 rad/s on y and under 1 rad/s on x, and the reverse along (+1, −1).
+
+Up to 2026-12-20 the plugin had the two diagonals swapped (it assumed the
+mapping from the names). The calibration and verification reports made that
+morning (`calibrate-20261220-120317`, `calibrate-20261220-123035`,
+`verify-20261220-130205`) therefore changed one motor and measured on the
+diagonal of the other, and in the measurement report of that day `mx` and
+`my` are exchanged.
 
 ## 2. What is measured
 
@@ -438,7 +445,6 @@ klipper-phase-correction's panel.
 
 ## 10. To be measured in the first hardware sessions
 
-- that motor x turns alone on the (+1, +1) diagonal and motor y on (+1, −1);
 - the real noise floor and the block-to-block spread of each metric;
 - how long a write takes and how far the axis moves during it;
 - whether `accel_ratio` falls before a fault when the acceleration is stepped

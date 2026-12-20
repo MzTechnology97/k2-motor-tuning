@@ -5,15 +5,15 @@ running [K2-OpenHost](https://mztechnology97.github.io/K2-OpenHost/) (Kalico on
 an external host), and a search for the printer's usable maximum velocity,
 acceleration and square corner velocity.
 
-> **Status: early development. Nothing here has run on a printer yet.**
+> **Status: early development. First runs on one printer on 2026-12-20; no tuning result yet.**
 >
 > | Part | State |
 > |---|---|
-> | Measurement (`MOTOR_TUNING_MEASURE`) | written, tested offline on synthetic data only |
+> | Measurement (`MOTOR_TUNING_MEASURE`) | ran on the reference printer: 12 blocks in 2 minutes, most metrics repeat within 1 to 8 % |
 > | Limit search (`MOTOR_TUNING_LIMITS`) | written, tested offline on synthetic data only |
 > | Installer and update manager entry | written, tested against a fake Kalico tree |
-> | Parameter backup, restore, A/B comparison, tuning, verification | written, tested offline against a fake parameter API only; needs Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), not merged, not tested on a printer either) |
-> | Web page in Mainsail's sidebar (`web/`) | written, tried only in a browser against a simulated Moonraker; its installer tested against a copy of an nginx site |
+> | Parameter backup, restore, A/B comparison, tuning, verification | ran on the reference printer with Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), merged): writes, re-homing, backups and the configuration write work. Those first runs had the two motor diagonals swapped (fixed since), so they say nothing about the parameters |
+> | Web page in Mainsail's sidebar (`web/`) | installed on the reference printer and shows its live state; its buttons were tried only against a simulated Moonraker |
 
 ## What it is meant to do
 
@@ -169,7 +169,6 @@ server; Moonraker must allow that origin (`cors_domains`).
 
 - that the stroke timing lines up with the accelerometer data on the real
   printer (it does in the offline test with a simulated toolhead);
-- that `mx` and `my` each turn one motor only;
 - the noise floor and the repeatability of each metric;
 - whether the measured acceleration drops before a motor fault in the limit
   search. The motors' tracking error is not readable, so a limit search can

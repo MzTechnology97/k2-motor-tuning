@@ -12,6 +12,14 @@ def inside(p):
                for i in range(2))
 
 
+def test_motor_diagonals():
+    # measured on the printer: motor x turns alone on (+1, -1)
+    assert strokes.DIRECTIONS["mx"] == pytest.approx((math.sqrt(.5),
+                                                      -math.sqrt(.5)))
+    assert strokes.DIRECTIONS["my"] == pytest.approx((math.sqrt(.5),
+                                                      math.sqrt(.5)))
+
+
 def test_motor_speed():
     assert strokes.motor_speed("x", 100) == pytest.approx(100)
     assert strokes.motor_speed("y", 100) == pytest.approx(100)

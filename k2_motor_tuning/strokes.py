@@ -9,10 +9,11 @@
 import math
 
 _S = math.sqrt(0.5)
-# Unit vectors of the stroke directions. On the K2's CoreXY, motor x
-# (stepper_x, the "+" motor) turns alone on (+1, +1), motor y on (+1, -1).
+# Unit vectors of the stroke directions. On the K2 Pro the controller that
+# [motor_control] calls x turns alone on (+1, -1) and y on (+1, +1):
+# measured with the drives' speed telemetry, 2026-12-20.
 DIRECTIONS = {"x": (1.0, 0.0), "y": (0.0, 1.0),
-              "mx": (_S, _S), "my": (_S, -_S)}
+              "mx": (_S, -_S), "my": (_S, _S)}
 MOTOR_DIRECTION = {"x": "mx", "y": "my"}
 MOTOR_SPEED_CAP = 1200.0          # mm/s of belt at any single motor
 

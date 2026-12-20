@@ -79,8 +79,10 @@ is the acceleration in the 200 to 600 Hz band.
 | observer poles `leso_wp`, `leso_ws` 4000 → 6000 (at kp 0.05) | noise at 25 mm/s -30 % each, -46 % together; second order at 100 mm/s -16 % each |
 | observer poles 4000 → 2500 | clearly worse: noise +75 %, second order +44 % |
 | current loop kp 2.5 → 3.25 | noise at 25 mm/s -20 % |
-| position loop kp 300 → 400/450 | second order -11 to -14 % at low speed, slightly worse at 100 mm/s |
+| position loop kp 300 → 400 (on the kept set) | second order at 25 mm/s -8 %, but ringing +13 to +24 % and more noise: rejected |
+| position loop kp 300 → 240, 200 (on the kept set) | ringing -8 to -17 % at 240 and -9 to -28 % at 200; noise and orders unchanged at 240. Not kept yet, see below |
 | speed loop ki 5.5 → 8/12 | small and mixed |
+| plant gain scale `leso_b0k` 1 → 1.5, 0.7 | no effect on ringing (within 4 %) |
 | current loop ki, current filter corner, `leso_wd`, `leso_z3k` | no clear effect |
 | current filter off | worse |
 | idle gain `zazen_gain_spd_kp` 0.7 → 0.45 (at kp 0.05) | standstill hum back to about the stock level |
@@ -109,6 +111,20 @@ right after 600 mm/s moves, half after idle) and a full measurement:
 Against stock: ringing 22 to 32 % lower, the second electrical order about
 35 % lower at low speed and about 60 % lower at 100 mm/s, noise in the 200 to
 600 Hz band back at the stock level, X resonance back near 52 Hz.
+
+## The position loop gain is a candidate, not a result
+
+A lower position loop gain rings less after acceleration and stop, on all
+four directions, and costs nothing in the measurements above. At 240 homing
+passed 20 of 20 and the moves at 30000 mm/s² and up to 800 mm/s ran with the
+same current and no fault. It stays at 300 for two reasons:
+
+- the filament cut is the one move where the toolhead pushes against the
+  frame, and a softer position loop yields more there. Not tested: filament
+  was loaded;
+- a lower gain should let the toolhead lag more in accelerations, which
+  rounds corners. The accelerometer metric cannot see that and the telemetry
+  lag is not usable. It needs a printed corner test.
 
 ## The stock calibration and the motors' flash
 

@@ -15,6 +15,7 @@ acceleration and square corner velocity.
 > | Measurement (`MOTOR_TUNING_MEASURE`) | ran on the reference printer: 12 blocks in 2 minutes, most metrics repeat within 1 to 8 % |
 > | Speed sweep (`MOTOR_TUNING_SWEEP`) | run on the reference printer on both motors, twice with the kept values and once with stock; its numbers agree with the bench script used before. Sweeps taken hours apart differ by up to 30 % on a line, so compare sweeps taken one after the other |
 > | Homing check (`MOTOR_TUNING_HOMING`) | run on the reference printer: 20 of 20 twice |
+> | Verification (`MOTOR_TUNING_VERIFY`): stock values against the values in use | rewritten on 2026-12-21 as speed sweeps in random pairs; tested offline only |
 > | Limit search (`MOTOR_TUNING_LIMITS`) | the acceleration test ran once on the reference printer and stopped at 17500 mm/s², for a reason that is not a motor limit: its pass criterion needs rework ([findings](docs/FINDINGS.md)). Velocity and corner tests: offline on synthetic data only |
 > | Installer and update manager entry | written, tested against a fake Kalico tree |
 > | Parameter backup, restore, A/B comparison, tuning, verification | ran on the reference printer with Kalico's motor parameter API ([kalico-k2pro PR #121](https://github.com/MzTechnology97/kalico-k2pro/pull/121), merged): writes, re-homing, backups and the configuration write work. Those first runs had the two motor diagonals swapped (fixed since), so they say nothing about the parameters |
@@ -97,7 +98,7 @@ and the entry.
 | `MOTOR_TUNING_BACKUP [MOTOR=x\|y\|xy]` | Reads every parameter of the motors and saves it; the first file of each motor is its stock file and is never replaced |
 | `MOTOR_TUNING_COMPARE MOTOR=x\|y PARAM= VALUE= [PAIRS=5] [EXPERIMENTAL=1]` | A/B pairs of the current value and VALUE on the motor's own diagonal; keeps VALUE (in RAM and in `[motor_control]`) only if its target metric is better and nothing is worse |
 | `MOTOR_TUNING_CALIBRATE MOTOR=x\|y [PARAM=] [PAIRS=5] [EXPERIMENTAL=1]` | The comparison above, one step at a time, for each parameter in turn; saves `profile-<motor>.json` |
-| `MOTOR_TUNING_VERIFY MOTOR=x\|y [PAIRS=5]` | Stock values against the profile on all four directions; changes nothing |
+| `MOTOR_TUNING_VERIFY [MOTOR=x\|y\|xy] [PAIRS=3] [SPEEDS=8,10,...,150]` | The motors' stock values against the values in use: a speed sweep with each, in pairs, in random order, on each motor's own diagonal. Reports how much of the motor's vibration (its electrical orders) the values in use remove, per speed and overall, with a 95 % interval, and the change in all vibration, noise and hum. Writes only RAM and puts the values in use back at the end, also after a failure. About 30 minutes for both motors |
 | `MOTOR_TUNING_SET MOTOR=x\|y\|xy PARAM= VALUE= [SAVE=1] [EXPERIMENTAL=1]` | Writes one parameter by hand: any the parameter API allows, within the API's bounds (its experimental and expert levels need `EXPERIMENTAL=1`); saves a backup first; `SAVE=1` also puts the value into `[motor_control]` |
 | `MOTOR_TUNING_RESTORE [MOTOR=x\|y\|xy] [FROM=stock\|boot\|<backup file>]` | Writes the stock or a backup's values back to the motors and into `[motor_control]`; `FROM=boot` puts back the values the motors get at start-up |
 
@@ -132,24 +133,30 @@ The page talks to Moonraker like Mainsail does and only sends the commands
 above, Kalico's `MOTOR_*` commands and `G28`; everything that moves the
 printer or writes a motor is behind a confirmation. Tabs:
 
-- **Overview**: both motors' faults, controller temperatures, parameter
-  version, the tuned parameters now and at start-up, the saved stock values
-  and profiles.
-- **Parameters**: every parameter the API knows with its RAM, flash and
-  start-up value, bounds and level; edit the writable ones
+- **Overview**: the next step to take, the result of the last verification
+  for each motor (the change in motor vibration and its chart, stock against
+  in use), the key parameters with their stock values, the motors'
+  temperatures and faults, and one button to start a verification.
+- **Parameters**: every parameter the API knows, grouped (loops, observer,
+  current loop, idle mode, field weakening, protection, and the read-only
+  groups on request), with a plain name, the value of each motor, the stock
+  and factory value and the allowed range; edit the writable ones
   (`MOTOR_TUNING_SET`), restore stock or start-up values.
-- **Tuning** and **Limits**: forms for the measurement, comparison,
-  calibration, verification and limit search, with the current run's
-  progress and a stop button on every tab.
+- **Tests**: speed sweep, homing check, limit search and the comparison of
+  one value; the older stroke measurement and first automatic calibration
+  are folded away. The current run's progress and a stop button show on
+  every tab.
 - **Motor calibration**: Creality's own `MOTOR_CALIBRATE` for X and Y in its
   two steps, the electrical offsets and their residuals, the start-up check
   and whether it blocks homing (`MOTOR_ACCEPT_CALIBRATION`), `MOTOR_STATUS`,
   clearing faults and the fault history. This calibration finds the angle
   between each motor's encoder and rotor; it is not an endstop calibration,
   but homing depends on it, because the K2 homes X and Y on a motor stall.
-- **Reports**: every report with its charts (change and 95 % interval per
-  metric, metrics against the limit steps), JSON and text download, and
-  print or save as PDF.
+- **Reports**: every report with its charts. A verification shows, per
+  motor, the change in motor vibration, all vibration, noise and hum, the
+  stock and in-use curves with the removed vibration shaded, the change per
+  speed with its 95 % interval, and each electrical order. JSON and text
+  download, and print or save as PDF.
 - **Console**: the G-code answers since the page opened.
 
 For development, open `web/index.html?moonraker=<printer>:7125` from any web

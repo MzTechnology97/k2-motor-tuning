@@ -118,7 +118,8 @@ class Chip:
 
 START = {"spd_kp": 0.032, "spd_ki": 5.5, "pos_kp": 300.0, "leso_b0k": 1.0,
          "iaib_filter_fc": 8000.0, "leso_z3k": 0.0}
-TABLE = {p["name"]: {"key": k} for k, p in bounds.PARAMS.items()}
+TABLE = {p["name"]: {"key": k, "writable": True}
+         for k, p in bounds.PARAMS.items()}
 
 
 def ring(spd_kp):
@@ -164,6 +165,8 @@ class Motor:
             self.writes.append((axis, name, value))
         self.th.status["homed_axes"] = "z"
         self.th.ring = ring(self.values["x"]["spd_kp"])
+        if self.th.ripple:              # the orders fall as spd_kp rises
+            self.th.ripple = {2: 10.0 * 0.032 / self.values["x"]["spd_kp"]}
         return {"writes": writes, "rehome_required": True}
 
     def param_restore(self, axes):
@@ -358,6 +361,42 @@ def test_sweep_finds_the_electrical_orders(setup):
     assert "o2 um" in gcmd.msgs[-1]
     with pytest.raises(CommandError, match="SPEEDS"):
         plugin.cmd_MOTOR_TUNING_SWEEP(GCmd(SPEEDS="12,900"))
+
+
+def test_verify_stock_against_the_values_in_use(setup):
+    printer, plugin, tmp = setup
+    with pytest.raises(CommandError, match="stock values"):
+        plugin.cmd_MOTOR_TUNING_VERIFY(GCmd(MOTOR="x"))  # no stock file yet
+    plugin.cmd_MOTOR_TUNING_SET(GCmd(MOTOR="x", PARAM="spd_kp", VALUE=0.05))
+    printer.objects["gcode"].run_script_from_command("G28 X Y")
+    printer.th.ripple = {2: 10.0 * 0.032 / 0.05}
+    gcmd = GCmd(MOTOR="x", SPEEDS="12,25", PAIRS=2)
+    plugin.cmd_MOTOR_TUNING_VERIFY(gcmd)
+    rep = json.load(open(plugin.last_report))
+    m = rep["motors"]["x"]
+    assert m["stock"] == {"spd_kp": 0.032} and m["now"] == {"spd_kp": 0.05}
+    assert len(m["sweeps"]) == 4 and sorted(m["order"][0]) == ["a", "b"]
+    o = m["summary"]["overall"]["motor_um"]
+    assert o["a"] == pytest.approx(10.0, rel=0.1)
+    assert o["change"] == pytest.approx(0.032 / 0.05 - 1, abs=0.05)
+    assert m["summary"]["speeds"][0]["o2_um"]["b"] == pytest.approx(6.4,
+                                                                      rel=0.1)
+    # the values in use are back, X and Y homed
+    assert printer.motor.values["x"]["spd_kp"] == 0.05
+    assert "x" in printer.th.status["homed_axes"]
+    assert plugin.state == "idle"
+    assert "motor vibration" in gcmd.msgs[-1]
+    # a failure writes the values in use back
+    printer.motor.values["x"]["spd_kp"] = 0.05
+    printer.objects["gcode"].homing_fails_at = printer.objects[
+        "gcode"].homings + 1
+    with pytest.raises(CommandError):
+        plugin.cmd_MOTOR_TUNING_VERIFY(GCmd(MOTOR="x", SPEEDS="12", PAIRS=2))
+    assert printer.motor.values["x"]["spd_kp"] == 0.05
+    printer.objects["gcode"].run_script_from_command("G28 X Y")
+    plugin._backup("y", "test")               # stock = in use for motor y
+    with pytest.raises(CommandError, match="nothing to compare"):
+        plugin.cmd_MOTOR_TUNING_VERIFY(GCmd(MOTOR="y"))
 
 
 def test_homing_check(setup):

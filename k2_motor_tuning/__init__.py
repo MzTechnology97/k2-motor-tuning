@@ -33,6 +33,10 @@ PASS_CRUISE = 4.0     # s, the longest stretch at constant speed
 PASS_TRIM = 0.2       # s left out after the ramp up and before the ramp down
 IDLE_DWELL = 1.5      # s; the controller drops to its idle gains 1 s after
                       # the last step
+# verification: stock values against the values in use, in sweeps taken in
+# turns (sweeps hours apart differ by up to 30 % on one line)
+VERIFY_SPEEDS = "8,10,12,15,20,25,30,40,60,100,150"
+VERIFY_PAIRS = 3
 HOMING_SPEED = 600.0  # mm/s of the moves between two homings
 HOMING_IDLE = 3.0     # s at rest before every second homing
 # the parameters today's findings single out, as the API names them
@@ -90,7 +94,8 @@ class K2MotorTuning:
                 ("MOTOR_TUNING_CALIBRATE",
                  "MOTOR=: tune the parameters one step at a time"),
                 ("MOTOR_TUNING_VERIFY",
-                 "MOTOR=: compare the stock values with the saved profile")):
+                 "[MOTOR=x|y|xy] [PAIRS=3]: the stock values against the "
+                 "values in use, speed sweeps in random pairs")):
             self.gcode.register_command(name, getattr(self, "cmd_" + name),
                                         desc=desc)
         printer.lookup_object("webhooks").register_endpoint(
@@ -405,6 +410,27 @@ class K2MotorTuning:
         return analysis.band_rms(analysis.cut(data, *still),
                                  analysis.HUM_BAND, False)
 
+    def _speeds(self, gcmd, default):
+        try:
+            speeds = [float(v) for v in gcmd.get("SPEEDS", default).split(",")]
+        except ValueError:
+            raise gcmd.error("SPEEDS: comma separated mm/s values")
+        if not speeds or min(speeds) <= 0 or max(speeds) > 300:
+            raise gcmd.error("SPEEDS: between 0 and 300 mm/s")
+        return speeds
+
+    def _sweep(self, gcmd, motor, speeds, label, done, total):
+        """One pass per speed on the motor's own diagonal, then the hum at
+        standstill. -> {"rows", "hum"}"""
+        d = strokes.MOTOR_DIRECTION[motor]
+        rows = []
+        for j, v in enumerate(speeds):
+            self._check_stop()
+            self._progress(gcmd, "motor %s%s at %g mm/s" % (motor, label, v),
+                           done + j, total)
+            rows.append(self._pass(d, v))
+        return {"rows": rows, "hum": self._hum()}
+
     def _shown_values(self, motor):
         ax = ((self.motor_control.get_status(self.reactor.monotonic())
                .get("params") or {}).get("axes") or {}).get(motor) or {}
@@ -415,13 +441,7 @@ class K2MotorTuning:
     def cmd_MOTOR_TUNING_SWEEP(self, gcmd):
         self._check_ready()
         motors = self._motors(gcmd)
-        try:
-            speeds = [float(v) for v in
-                      gcmd.get("SPEEDS", SWEEP_SPEEDS).split(",")]
-        except ValueError:
-            raise gcmd.error("SPEEDS: comma separated mm/s values")
-        if not speeds or min(speeds) <= 0 or max(speeds) > 300:
-            raise gcmd.error("SPEEDS: between 0 and 300 mm/s")
+        speeds = self._speeds(gcmd, SWEEP_SPEEDS)
         result = {"format": store.FORMAT, "kind": "sweep",
                   "created": store.stamp(),
                   "settings": {"speeds": speeds, "accel": PASS_ACCEL,
@@ -429,17 +449,11 @@ class K2MotorTuning:
                   "motors": {}}
         with self._run("sweep", gcmd, PASS_ACCEL, max(speeds)):
             for i, motor in enumerate(motors):
-                d = strokes.MOTOR_DIRECTION[motor]
-                rows = []
-                for j, v in enumerate(speeds):
-                    self._check_stop()
-                    self._progress(gcmd, "motor %s at %g mm/s" % (motor, v),
-                                   i * len(speeds) + j,
-                                   len(motors) * len(speeds))
-                    rows.append(self._pass(d, v))
-                result["motors"][motor] = {
-                    "direction": d, "rows": rows, "hum": self._hum(),
-                    "values": self._shown_values(motor)}
+                sw = self._sweep(gcmd, motor, speeds, "", i * len(speeds),
+                                 len(motors) * len(speeds))
+                result["motors"][motor] = dict(
+                    sw, direction=strokes.MOTOR_DIRECTION[motor],
+                    values=self._shown_values(motor))
         path, _ = report.write(self.data_dir, result)
         self.last_report = path
         gcmd.respond_info(report.sweep_text(result) + "report: %s" % path)
@@ -606,7 +620,7 @@ class K2MotorTuning:
         if not os.path.exists(stock):
             store.save_stock(self.data_dir, motor, snap, note)
         store.save_backup(self.data_dir, motor, snap, note)
-        return snap["tunable"]
+        return snap
 
     def _set_values(self, motor, target, current, start):
         """Write the values of target that differ from current, after
@@ -746,7 +760,7 @@ class K2MotorTuning:
                                                                saved["motor"]))
             targets[motor] = saved["params"]["tunable"]
         for motor, target in targets.items():
-            current = self._backup(motor, "before restore")
+            current = self._backup(motor, "before restore")["tunable"]
             written = self._set_values(motor, target, current, None)
             copy = self._persist(motor, target)
             gcmd.respond_info(
@@ -766,7 +780,7 @@ class K2MotorTuning:
         motor, pairs, experimental = self._tuning_args(gcmd)
         try:
             key = bounds.lookup(gcmd.get("PARAM"))
-            start = self._backup(motor, "before compare")
+            start = self._backup(motor, "before compare")["tunable"]
             value = bounds.check_write(motor, key, gcmd.get_float("VALUE"),
                                        start[key], experimental)
         except bounds.BoundsError as e:
@@ -809,7 +823,7 @@ class K2MotorTuning:
                     raise bounds.BoundsError("%s needs EXPERIMENTAL=1" % k)
         except bounds.BoundsError as e:
             raise gcmd.error(str(e))
-        start = self._backup(motor, "before calibrate")
+        start = self._backup(motor, "before calibrate")["tunable"]
         d = strokes.MOTOR_DIRECTION[motor]
         best, current = dict(start), dict(start)
         result = {"format": store.FORMAT, "kind": "calibrate",
@@ -866,30 +880,91 @@ class K2MotorTuning:
             path, _ = report.write(self.data_dir, result)
         gcmd.respond_info(report.calibrate_text(result) + "report: %s" % path)
 
-    def cmd_MOTOR_TUNING_VERIFY(self, gcmd):
-        motor, pairs, _ = self._tuning_args(gcmd)
+    # -- verification: stock against the values in use ----------------------
+    def _stock_diff(self, motor):
+        """The writable parameters whose stock value (the RAM saved before
+        this tool first changed anything) differs from RAM now.
+        -> ({name: stock}, {name: now})"""
         try:
             stock = store.read_json(os.path.join(
                 self.data_dir, "stock-%s.json" % motor), "stock")
-            profile = store.read_json(os.path.join(
-                self.data_dir, "profile-%s.json" % motor), "profile")
         except (OSError, ValueError) as e:
-            raise gcmd.error("needs the stock file and a profile: %s" % e)
-        a, b = stock["params"]["tunable"], profile["values"]
-        start = self._backup(motor, "before verify")
-        current = dict(start)
+            raise self._error("motor %s has no stock values saved (%s): they "
+                              "are saved before the first change" % (motor, e))
+        snap = self._backup(motor, "before verify")
+        table = (self.motor_control.get_status(self.reactor.monotonic())
+                 ["param_api"]["tables"][snap["firmware"]]["params"])
+        was, now = stock["params"]["ram"], snap["ram"]
+        names = [n for n, p in table.items() if p.get("writable")
+                 and was.get(n) is not None and now.get(n) is not None
+                 and not bounds.same(was[n], now[n])]
+        return ({n: float(was[n]) for n in names},
+                {n: float(now[n]) for n in names})
+
+    def _apply(self, motor, values, current):
+        """Write the values that differ from current, by API name, inside
+        the API's bounds. -> True if anything was written."""
+        todo = [n for n in values if not bounds.same(values[n], current[n])]
+        for n in todo:
+            self._api(params.set_value, self.motor_control, (motor,), n,
+                      values[n], True)
+            current[n] = values[n]
+        return bool(todo)
+
+    def cmd_MOTOR_TUNING_VERIFY(self, gcmd):
+        self._check_ready()
+        self._require_api()
+        motors = self._motors(gcmd)
+        pairs = gcmd.get_int("PAIRS", VERIFY_PAIRS, minval=2, maxval=5)
+        speeds = self._speeds(gcmd, VERIFY_SPEEDS)
+        sides = {m: self._stock_diff(m) for m in motors}
+        todo = [m for m in motors if sides[m][0]]
+        if not todo:
+            raise gcmd.error("the motors run their stock values: nothing to "
+                             "compare")
         result = {"format": store.FORMAT, "kind": "verify",
-                  "created": store.stamp(), "motor": motor, "pairs": pairs,
-                  "a": a, "b": b}
-        with self._run("verify", gcmd, TUNE_ACCEL, max(TUNE_SPEEDS)):
-            try:
-                result.update(self._compare(gcmd, motor, {"a": a, "b": b},
-                                            list(ALL_DIRECTIONS), pairs, None,
-                                            current))
-            except BaseException:
-                self._write_back(motor, start, current, None, failed=True)
-                raise
-            self._write_back(motor, start, current, None)
+                  "created": store.stamp(),
+                  "settings": {"speeds": speeds, "pairs": pairs,
+                               "accel": PASS_ACCEL, "chip": self.chip_name},
+                  "motors": {m: {"same": True} for m in motors}}
+        total = len(todo) * pairs * 2 * len(speeds)
+        done = 0
+        rng = random.Random()
+        with self._run("verify", gcmd, PASS_ACCEL, max(speeds)):
+            for motor in todo:
+                a, b = sides[motor]
+                current = dict(b)
+                sweeps, order = [], []
+                try:
+                    for i in range(pairs):
+                        pair = rng.sample(("a", "b"), 2)
+                        order.append("".join(pair))
+                        for side in pair:
+                            if self._apply(motor, a if side == "a" else b,
+                                           current):
+                                self._home_xy()
+                            sw = self._sweep(gcmd, motor, speeds, ", pair %d, %s"
+                                             % (i + 1, "stock" if side == "a"
+                                                else "values in use"),
+                                             done, total)
+                            done += len(speeds)
+                            sweeps.append(dict(sw, pair=i + 1, side=side))
+                except BaseException:
+                    try:                       # keep the original error
+                        self._apply(motor, b, current)
+                    except Exception as e:
+                        logging.exception("k2_motor_tuning: write back failed")
+                        gcmd.respond_info(
+                            "k2_motor_tuning: could not write motor %s back "
+                            "(%s); run MOTOR_TUNING_RESTORE FROM=boot"
+                            % (motor, e))
+                    raise
+                if self._apply(motor, b, current):
+                    self._home_xy()
+                result["motors"][motor] = {
+                    "direction": strokes.MOTOR_DIRECTION[motor],
+                    "stock": a, "now": b, "order": order, "sweeps": sweeps,
+                    "summary": stats.verify_summary(sweeps, speeds)}
         path, _ = report.write(self.data_dir, result)
         self.last_report = path
         gcmd.respond_info(report.verify_text(result) + "report: %s" % path)

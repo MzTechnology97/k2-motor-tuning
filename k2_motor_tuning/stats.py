@@ -50,6 +50,73 @@ def paired_change(a, b):
             math.exp(mean + half) - 1)
 
 
+ORDER_KEYS = ("o1_um", "o2_um", "o4_um")
+VERIFY_KEYS = ("motor_um",) + ORDER_KEYS + ("vib_um", "noise")
+
+
+def motor_um(row):
+    """The motor's own vibration in one pass: its electrical orders taken
+    together (root of the sum of squares), um."""
+    v = [row[k] for k in ORDER_KEYS if row.get(k) is not None]
+    return math.sqrt(sum(x * x for x in v)) if v else None
+
+
+def _mean(v):
+    v = [x for x in v if x is not None]
+    return sum(v) / len(v) if v else None
+
+
+def verify_summary(sweeps, speeds):
+    """sweeps: [{"pair", "side": "a" (stock) or "b" (in use), "rows",
+    "hum"}]. -> per speed and overall: the stock and in-use means and the
+    paired change with its 95 % interval. Overall is the mean over the
+    speeds both sides measured, one value per pair, as a whole sweep."""
+    by = {(s["pair"], s["side"]): s for s in sweeps}
+    pairs = sorted({s["pair"] for s in sweeps
+                    if (s["pair"], "a") in by and (s["pair"], "b") in by})
+
+    def val(pair, side, speed, key):
+        row = next((r for r in by[(pair, side)]["rows"]
+                    if r["speed"] == speed and not r.get("skipped")), None)
+        if row is None:
+            return None
+        return motor_um(row) if key == "motor_um" else row.get(key)
+
+    def change(a, b):
+        both = [(x, y) for x, y in zip(a, b) if x is not None
+                and y is not None]
+        ch, lo, hi = paired_change([x for x, _ in both], [y for _, y in both])
+        return {"a": _mean([x for x, _ in both]),
+                "b": _mean([y for _, y in both]), "change": ch, "lo": lo,
+                "hi": hi, "verdict": verdict(ch, lo, hi)}
+
+    rows = []
+    for v in speeds:
+        row = {"speed": v}
+        for k in VERIFY_KEYS:
+            row[k] = change([val(p, "a", v, k) for p in pairs],
+                            [val(p, "b", v, k) for p in pairs])
+        rows.append(row)
+    overall = {}
+    for k in VERIFY_KEYS:
+        a, b = [], []
+        for p in pairs:
+            both = [(val(p, "a", v, k), val(p, "b", v, k)) for v in speeds]
+            both = [(x, y) for x, y in both if x is not None and y is not None]
+            a.append(_mean([x for x, _ in both]))
+            b.append(_mean([y for _, y in both]))
+        overall[k] = change(a, b)
+    overall["hum"] = change([by[(p, "a")]["hum"] for p in pairs],
+                            [by[(p, "b")]["hum"] for p in pairs])
+    per = [(r["speed"], r["motor_um"]["change"]) for r in rows
+           if r["motor_um"]["change"] is not None]
+    if per:
+        overall["per_speed"] = {"best": min(c for _, c in per),
+                                "weakest": max(c for _, c in per),
+                                "weakest_speed": max(per, key=lambda q: q[1])[0]}
+    return {"pairs": len(pairs), "speeds": rows, "overall": overall}
+
+
 def verdict(change, lo, hi, floor=False):
     if floor:
         return "at noise floor"

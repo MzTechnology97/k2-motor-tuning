@@ -136,11 +136,48 @@ def calibrate_text(result):
     return "\n".join(out) + "\n"
 
 
+def _pct(change):
+    return "-" if change is None else "%+.0f %%" % (100 * change)
+
+
+def _ci(c):
+    return ("" if c["lo"] is None else " (95 %% %s .. %s)"
+            % (_pct(c["lo"]), _pct(c["hi"])))
+
+
 def verify_text(result):
-    out = ["Motor tuning verification %s, motor %s: stock (A) against the "
-           "profile (B), %d pairs" % (result["created"], result["motor"],
-                                      result["pairs"])]
-    return "\n".join(out + _comparison(result["summary"])) + "\n"
+    """The verification: stock values against the values in use."""
+    if "motors" not in result:          # a report of the old verification
+        return ("Motor tuning verification %s, motor %s\n"
+                % (result["created"], result.get("motor")))
+    s = result["settings"]
+    out = ["Motor tuning verification %s: stock values against the values in "
+           "use, %d pairs of speed sweeps in random order"
+           % (result["created"], s["pairs"])]
+    for motor, m in sorted(result["motors"].items()):
+        if m.get("same"):
+            out += ["", "motor %s: runs its stock values, nothing to compare"
+                    % motor]
+            continue
+        o = m["summary"]["overall"]
+        out += ["", "motor %s (%s): %s" % (motor, m["direction"], ", ".join(
+            "%s %g -> %g" % (k, m["stock"][k], m["now"][k])
+            for k in sorted(m["stock"])))]
+        for k, name in (("motor_um", "motor vibration"),
+                        ("vib_um", "all vibration 20-200 Hz"),
+                        ("noise", "noise 200-600 Hz"),
+                        ("hum", "hum at standstill")):
+            c = o[k]
+            out.append("  %-24s %8s -> %-8s %s%s" % (
+                name, _num(c["a"]), _num(c["b"]), _pct(c["change"]), _ci(c)))
+        out.append("  %6s %10s %10s %8s" % ("mm/s", "stock um", "in use um",
+                                            "change"))
+        for r in m["summary"]["speeds"]:
+            c = r["motor_um"]
+            out.append("  %6g %10s %10s %8s%s" % (
+                r["speed"], _num(c["a"]), _num(c["b"]), _pct(c["change"]),
+                _ci(c)))
+    return "\n".join(out) + "\n"
 
 
 TEXT = {"measure": measure_text, "limits": limits_text, "sweep": sweep_text,

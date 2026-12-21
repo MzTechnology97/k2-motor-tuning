@@ -205,9 +205,14 @@ about 4 minutes in total *(estimate; write and homing times are not measured
 yet)*. If the first hardware session shows that a write does not move the
 axis, homing once per comparison is enough and this drops to about 2 minutes.
 
-`MOTOR_TUNING_VERIFY` is the same comparison between two whole profiles,
-normally the saved stock values against the tuned ones, on all four
-directions.
+`MOTOR_TUNING_VERIFY` compares the stock values (the motor's RAM saved
+before the first change) with the values in use: every writable parameter
+that differs is switched together. It does not use strokes but speed sweeps,
+because the motor parameters act on the electrical orders at low speed, and
+it takes the sweeps in random pairs, because two sweeps taken hours apart
+differ by up to 30 % on one line. The headline is the change in motor
+vibration (the orders taken together, averaged over the speeds), paired
+sweep by sweep with its 95 % interval.
 
 An independent check, outside this tool: the vibrations profile of
 [Wobblescope](https://github.com/mjonuschat/wobblescope) recorded with the

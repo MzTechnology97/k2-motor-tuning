@@ -199,6 +199,7 @@ function nameOf(key) {
   return key;
 }
 const ram = (axis, name) => ((axes()[axis] || {}).values || {})[name];
+const hasValues = () => Object.keys((axes().x || {}).values || {}).length > 0;
 
 function apiProblem() {
   if (!S.api) return 'this Kalico has no motor parameter API (kalico-k2pro PR #121)';
@@ -461,7 +462,7 @@ function nextStep() {
   if (!homed.includes('x') || !homed.includes('y')) return [h('span', {},
     'Verify and the tests need X and Y homed. Z is not homed and does not move.'),
   button('Home X and Y…', homeDialog, 'idle', 'primary')];
-  if (!(axes().x || {}).values) return [h('span', {}, 'Read the motor parameters to see the values in use.'),
+  if (!hasValues()) return [h('span', {}, 'Read the motor parameters to see the values in use.'),
     button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api', 'primary')];
   if (!S.verify) return [h('span', {}, 'No verification yet: Verify measures the stock values ' +
     'against the values in use.'), button('Verify…', verifyDialog, 'move write', 'primary')];
@@ -526,7 +527,7 @@ function settingsCard() {
       h('td', {class: 'num dim'}, stockOf(n)), cell('x', n), cell('y', n)))),
     h('div', {class: 'dim small'}, 'Blue: different from stock. ',
       h('a', {href: '#', onclick: e => { e.preventDefault(); showTab('parameters'); }}, 'All parameters'),
-      (axes().x || {}).values ? '' : ' · press "Read parameters" to see the values'));
+      hasValues() ? '' : ' · press "Read parameters" to see the values'));
 }
 
 function renderOverview() {

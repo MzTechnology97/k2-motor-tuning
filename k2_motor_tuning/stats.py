@@ -108,13 +108,32 @@ def verify_summary(sweeps, speeds):
         overall[k] = change(a, b)
     overall["hum"] = change([by[(p, "a")]["hum"] for p in pairs],
                             [by[(p, "b")]["hum"] for p in pairs])
+    # every pair at every speed as one ratio: an interval from two pairs.
+    # The speeds are not true repeats, so the interval is wider where the
+    # change differs between speeds, which is the cautious side.
+    pooled = {k: change([val(p, "a", v, k) for p in pairs for v in speeds],
+                        [val(p, "b", v, k) for p in pairs for v in speeds])
+              for k in VERIFY_KEYS}
     per = [(r["speed"], r["motor_um"]["change"]) for r in rows
            if r["motor_um"]["change"] is not None]
     if per:
         overall["per_speed"] = {"best": min(c for _, c in per),
                                 "weakest": max(c for _, c in per),
                                 "weakest_speed": max(per, key=lambda q: q[1])[0]}
-    return {"pairs": len(pairs), "speeds": rows, "overall": overall}
+    return {"pairs": len(pairs), "speeds": rows, "overall": overall,
+            "pooled": pooled}
+
+
+def step_kept(pooled, speed_loop):
+    """A tuning step is kept when the motor's vibration is better (for the
+    observers and the current loop: or the noise), and nothing is worse.
+    The speed loop's noise is left to the steps after it: a stiffer speed
+    loop raises it, faster observers and current loop bring it back."""
+    v = {k: pooled[k]["verdict"] for k in ("motor_um", "vib_um", "noise")}
+    if speed_loop:
+        return v["motor_um"] == "better" and v["vib_um"] != "worse"
+    return ("better" in (v["motor_um"], v["noise"])
+            and "worse" not in v.values())
 
 
 def verdict(change, lo, hi, floor=False):

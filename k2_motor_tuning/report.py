@@ -180,10 +180,40 @@ def verify_text(result):
     return "\n".join(out) + "\n"
 
 
+def auto_text(result):
+    """The one-click run: tuning steps, homing check, saved values, then
+    the verification."""
+    out = ["Motor tuning, automatic run %s%s" % (
+        result["created"], "" if result.get("complete")
+        else ": did not finish (%s)" % result.get("error", "running"))]
+    for s in result["steps"]:
+        c = s["summary"]["pooled"]
+        out.append("motor %s, %s %s: %s; motor vibration %s, noise %s" % (
+            s["motor"], s["group"], ", ".join(
+                "%s %g -> %g" % (n, s["from"][n], s["to"][n])
+                for n in sorted(s["to"])),
+            "kept" if s["kept"] else "not kept",
+            _pct0(c["motor_um"]["change"]), _pct0(c["noise"]["change"])))
+    if not result["steps"] and result.get("complete"):
+        out.append("no tuning step to try: the values in use are already "
+                   "at the tops this tool tries")
+    for h in result["homing"]:
+        out.append("homing check: %d of %d%s" % (
+            h["ok"], h["count"], ", " + h["error"] if h["error"] else ""))
+    for motor, s in sorted(result.get("saved", {}).items()):
+        out.append("motor %s saved: %s (previous file %s)" % (
+            motor, ", ".join("%s %g" % kv for kv in sorted(
+                s["values"].items())), s["config_backup"]))
+    if "motors" in result:
+        out += ["", verify_text(dict(result, settings=dict(
+            result["settings"], pairs=result["settings"]["verify_pairs"])))]
+    return "\n".join(out) + "\n"
+
+
 TEXT = {"measure": measure_text, "limits": limits_text, "sweep": sweep_text,
         "homing": homing_text,
         "compare": compare_text, "calibrate": calibrate_text,
-        "verify": verify_text}
+        "verify": verify_text, "auto": auto_text}
 
 
 def write(data_dir, result):

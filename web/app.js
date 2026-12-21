@@ -389,10 +389,17 @@ async function loadSaved() {
     }
   }
   S.verify = null;
-  for (const f of S.reports.filter(f => /^verify-.*\.json$/.test(f.filename)).slice(0, 6)) {
+  for (const f of S.reports.filter(f => /^(verify|auto)-.*\.json$/.test(f.filename)).slice(0, 6)) {
     const r = await fetchJson(DATA + '/reports/' + f.filename);
-    if (r && r.motors) { S.verify = Object.assign(r, {name: f.filename}); break; }
+    if (r && r.motors) { S.verify = Object.assign(verifyPart(r), {name: f.filename}); break; }
   }
+}
+// the verification of a report: a verify report itself, or the last part of
+// an automatic run
+function verifyPart(r) {
+  if (r.kind !== 'auto') return r;
+  return Object.assign({}, r, {settings: Object.assign({}, r.settings,
+    {speeds: r.settings.verify_speeds, pairs: r.settings.verify_pairs})});
 }
 // the values the verification switched that are no longer in use
 function verifyOutdated() {
@@ -446,6 +453,55 @@ async function verifyDialog() {
       ' SPEEDS=' + speeds.value.replace(/\s/g, ''));
   }
 }
+// -- the one-click run --------------------------------------------------------
+// as the plugin's AUTO_STEPS: group, parameters, values tried above the base
+const AUTO_STEPS = [['speed loop gain', ['spd_kp'], [0.04, 0.05]],
+  ['observers', ['leso_wp', 'leso_ws'], [6000]], ['current loop gain', ['cur_kp'], [3.25]]];
+async function autoDialog() {
+  const motors = h('select', {}, h('option', {value: 'XY'}, 'X and Y'),
+    h('option', {value: 'X'}, 'X'), h('option', {value: 'Y'}, 'Y'));
+  const fromStock = h('input', {type: 'checkbox'});
+  const est = h('span', {class: 'dim'});
+  const plan = h('div', {class: 'small'});
+  const update = () => {
+    const ms = motors.value.toLowerCase().split('');
+    let steps = 0;
+    plan.replaceChildren(...ms.map(a => {
+      const st = S.stock[a] || {};
+      const base = n => fromStock.checked && st[n] != null ? st[n] : ram(a, n);
+      const tries = AUTO_STEPS.flatMap(([g, names, ladder]) => base(names[0]) == null ? []
+        : ladder.filter(v => v > base(names[0]) * (1 + 1e-6)).map(v => g + ' ' + fmt(v)));
+      steps += tries.length;
+      return h('p', {}, 'motor ' + a + ': ', tries.length ? 'tries ' + tries.join(', ')
+        : h('span', {class: 'dim'}, 'already at the values this run tries: homing check and verification only'));
+    }));
+    // measured on the reference printer: about 12 s per speed, 25 s per switch, 10 s per homing
+    const s = steps * 2 * 2 * (5 * 12 + 25) + 20 * 10 + ms.length * 3 * 2 * (11 * 12 + 25);
+    est.textContent = 'up to about ' + Math.round(s / 60) + ' minutes';
+  };
+  for (const el of [motors, fromStock]) el.oninput = el.onchange = update;
+  update();
+  if (await confirmDialog('Tune the motors automatically', [
+    h('p', {}, 'One run does everything, for each motor on its own diagonal:'),
+    h('ol', {class: 'small'},
+      h('li', {}, h('b', {}, 'Tuning. '), 'Speed loop gain 0.04 then 0.05 (the idle gain follows, so the ' +
+        'motor hums no more at rest), observers 6000, current loop gain 3.25. Each step is measured ' +
+        'against the best values so far with speed sweeps in pairs, in random order, and kept only ' +
+        'when the motor vibrates less and nothing gets worse. A group stops at its first step not kept.'),
+      h('li', {}, h('b', {}, 'Homing check. '), '20 homings with the new values. If one fails, the speed ' +
+        'loop goes one step back and the check runs again; a second failure keeps nothing.'),
+      h('li', {}, h('b', {}, 'Save. '), 'The kept values go into [motor_control], after a dated copy of ' +
+        'that file.'),
+      h('li', {}, h('b', {}, 'Verification. '), 'Stock values against the new ones: the before and after ' +
+        'report on the Overview.')),
+    form([['motors', motors], ['start from the stock values', fromStock], ['time', est]]),
+    h('div', {}, h('b', {}, 'Steps'), plan),
+    h('p', {class: 'dim small'}, 'Only the motor\'s RAM is written, never its flash. A stop or a failure ' +
+      'before saving puts the values from before the run back. X and Y are homed after each switch; ' +
+      'Z does not move.')], 'Start', BED)) {
+    gcode('MOTOR_TUNING_AUTO MOTOR=' + motors.value + (fromStock.checked ? ' FROM_STOCK=1' : ''));
+  }
+}
 async function homeDialog() {
   if (await confirmDialog('Home X and Y', h('p', {}, 'Runs G28 X Y; Z is not homed ' +
       'and does not move.'), 'Home', BED)) gcode('G28 X Y');
@@ -464,8 +520,9 @@ function nextStep() {
   button('Home X and Y…', homeDialog, 'idle', 'primary')];
   if (!hasValues()) return [h('span', {}, 'Read the motor parameters to see the values in use.'),
     button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api', 'primary')];
-  if (!S.verify) return [h('span', {}, 'No verification yet: Verify measures the stock values ' +
-    'against the values in use.'), button('Verify…', verifyDialog, 'move write', 'primary')];
+  if (!S.verify) return [h('span', {}, 'Not tuned or verified yet: the automatic run tunes the ' +
+    'motors, checks homing, saves and shows the result against stock.'),
+  button('Tune automatically…', autoDialog, 'move write', 'primary')];
   const old = verifyOutdated();
   if (old.length) return [h('span', {}, 'The values in use changed since the last verification (' +
     old.join(', ') + ').'), button('Verify…', verifyDialog, 'move write', 'primary')];
@@ -477,7 +534,7 @@ function resultTile(axis) {
   const head = 'motor ' + axis.toUpperCase() + ' · diagonal ' + MOTOR_DIAGONAL[axis];
   if (!m) return h('div', {class: 'card tile'}, h('div', {class: 'dim small'}, head),
     h('div', {class: 'big flat'}, 'not verified'), h('div', {class: 'dim small'},
-      'Verify compares the stock values with the values in use.'));
+      'Tune automatically or Verify compares the stock values with the values in use.'));
   if (m.same) return h('div', {class: 'card tile'}, h('div', {class: 'dim small'}, head),
     h('div', {class: 'big flat'}, 'stock'), h('div', {class: 'dim small'}, 'runs its stock values'));
   const o = m.summary.overall, c = o.motor_um, ps = o.per_speed || {};
@@ -534,13 +591,15 @@ function renderOverview() {
   const next = nextStep();
   const actions = h('div', {class: 'card'}, h('h2', {}, 'Actions'),
     h('div', {class: 'row'},
-      button('Verify…', verifyDialog, 'move write', 'primary'),
+      button('Tune automatically…', autoDialog, 'move write', 'primary'),
+      button('Verify…', verifyDialog, 'move write'),
       button('Speed sweep…', () => showTab('tests')),
       button('Home X and Y…', homeDialog, 'idle'),
       button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
       button('Save a backup', () => gcode('MOTOR_TUNING_BACKUP'), 'idle write')),
-    h('p', {class: 'dim small'}, 'Verify: the stock values against the values in use, the ' +
-      'result shown above. Change values in Parameters; search limits and check homing in Tests.'),
+    h('p', {class: 'dim small'}, 'Tune automatically: tuning, homing check, save and verification ' +
+      'in one run. Verify: only the stock values against the values in use, the result shown ' +
+      'above. Change values in Parameters; search limits and check homing in Tests.'),
     apiProblem() && h('p', {class: 'small worse'}, 'Parameter writes: ' + apiProblem() + '.'));
   $('tab-overview').replaceChildren(
     next ? h('div', {class: 'card next'}, next) : '',
@@ -1035,7 +1094,7 @@ function harmonicsPlot(m) {
 }
 
 // -- reports ------------------------------------------------------------------
-const KINDS = {verify: 'Verification', sweep: 'Speed sweep', homing: 'Homing check',
+const KINDS = {auto: 'Automatic tuning', verify: 'Verification', sweep: 'Speed sweep', homing: 'Homing check',
   limits: 'Limit search', measure: 'Measurement', compare: 'Comparison', calibrate: 'Calibration'};
 const reportView_ = {kind: ''};
 function renderReports() {
@@ -1078,8 +1137,44 @@ function reportView(r, name) {
       h('a', {href: fileUrl(base + '.txt'), download: name.replace(/json$/, 'txt')}, 'text'),
       button('Print / save as PDF', () => window.print(), null, 'small')));
   const body = {measure: measureView, sweep: sweepView, homing: homingView, limits: limitsView,
-    compare: compareView, verify: r.motors ? verifyView : compareView, calibrate: calibrateView}[r.kind];
+    compare: compareView, verify: r.motors ? verifyView : compareView, calibrate: calibrateView,
+    auto: autoView}[r.kind];
   return [head, body ? body(r) : h('pre', {}, JSON.stringify(r, null, 1))];
+}
+
+function autoView(r) {
+  const st = r.settings;
+  const vals = o => Object.keys(o).map(n => label(n) + ' ' + fmt(o[n])).join(', ');
+  const cell = c => h('td', {class: 'num ' + tone(c),
+    title: c.lo != null ? '95 % ' + pc(c.lo) + ' … ' + pc(c.hi) + ' · ' + c.verdict : c.verdict}, pc(c.change));
+  return [h('div', {class: 'card'},
+    !r.complete && h('p', {class: 'worse'}, 'Did not finish: ', r.error || 'still running', '. ',
+      Object.keys(r.saved || {}).length ? 'The values saved stay in use.'
+        : 'The values from before the run were written back.'),
+    h('h3', {}, 'Tuning'),
+    h('p', {class: 'dim small'}, 'Each step against the best values so far: ', st.pairs,
+      ' pairs of speed sweeps at ', st.speeds.join(', '), ' mm/s', st.from_stock ? ', starting from the stock values' : '',
+      '. Change over every pair and speed; green = better, red = worse, grey = no clear change ' +
+      '(hover for the 95 % interval).'),
+    r.steps.length ? h('table', {class: 'compact'},
+      h('tr', {}, ['motor', 'step', 'motor vibration', 'all 20–200 Hz', 'noise', ''].map((t, i) =>
+        h('th', {class: i > 1 && i < 5 ? 'num' : ''}, t))),
+      r.steps.map(s => h('tr', {}, h('td', {}, s.motor.toUpperCase()),
+        h('td', {}, s.group, ': ', Object.keys(s.to).map(n => n + ' ' + fmt(s.from[n]) + ' → ' + fmt(s.to[n])).join(', ')),
+        cell(s.summary.pooled.motor_um), cell(s.summary.pooled.vib_um), cell(s.summary.pooled.noise),
+        h('td', {class: s.kept ? 'better' : 'dim'}, s.kept ? 'kept' : 'not kept'))))
+      : h('p', {}, 'No step to try: the values in use were already at the values this run tries.'),
+    h('h3', {}, 'Homing check'),
+    r.homing.length ? r.homing.map(c => h('p', {class: c.error ? 'worse' : 'better'}, c.ok, ' of ', c.count,
+      ' homings passed', c.error ? ': ' + c.error : '',
+      h('span', {class: 'dim small'}, ' · ', Object.entries(c.values).map(([m, v]) =>
+        'motor ' + m + ' speed loop gain ' + fmt(v.spd_kp)).join(', '))))
+      : h('p', {class: 'dim'}, 'not reached'),
+    h('h3', {}, 'Saved'),
+    Object.keys(r.saved || {}).length ? Object.entries(r.saved).map(([m, s]) => h('p', {class: 'small'},
+      'motor ' + m.toUpperCase() + ': ', vals(s.values), h('span', {class: 'dim'}, ' · previous file ', s.config_backup)))
+      : h('p', {class: 'dim small'}, r.complete ? 'nothing changed' : 'nothing')),
+  r.motors ? verifyView(verifyPart(r)) : ''];
 }
 
 function verifyView(r) {

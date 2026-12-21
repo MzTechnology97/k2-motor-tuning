@@ -214,6 +214,22 @@ differ by up to 30 % on one line. The headline is the change in motor
 vibration (the orders taken together, averaged over the speeds), paired
 sweep by sweep with its 95 % interval.
 
+`MOTOR_TUNING_AUTO` strings the pieces together. Its tuning steps are the
+ones that mattered on the reference printer ([findings](FINDINGS.md)):
+speed loop gain 0.04 and 0.05, observer poles 6000, current loop gain 3.25,
+in that order, each tried only above the value in use. The idle gain
+follows the speed loop gain so that their product stays at stock
+(0.7 x 0.032 = 0.45 x 0.05): the stiffer loop otherwise hums more at rest.
+Each step is 2 pairs of speed sweeps against the best values so far. With
+two pairs a per-pair interval is useless (one degree of freedom), so a step
+is judged on every pair at every speed as one ratio; the speeds are not
+true repeats, and where the change differs between speeds the interval
+widens, which errs towards not keeping. The speed loop step is judged on
+motor vibration alone, because it raises the noise that the next two steps
+take away; the verification at the end shows the noise of the whole set
+against stock. The tops of the steps are the values proven on one printer;
+the run never goes above them.
+
 An independent check, outside this tool: the vibrations profile of
 [Wobblescope](https://github.com/mjonuschat/wobblescope) recorded with the
 stock values and again with the tuned ones. Both tools move the toolhead, so

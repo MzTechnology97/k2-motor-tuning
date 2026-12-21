@@ -23,7 +23,7 @@ SECTION = "motor_control"
 ALL_DIRECTIONS = ("x", "y", "mx", "my")
 TUNE_SPEEDS = (50.0, 150.0, 300.0)
 TUNE_ACCEL = 10000.0
-WRITE_RUNS = ("compare", "calibrate", "verify")
+WRITE_RUNS = ("compare", "calibrate", "verify", "auto")
 # constant-speed passes: path speeds on the motor's own diagonal. Chosen so
 # that the electrical orders cross the frame resonance and the full step
 # line stays in the accelerometer's range.
@@ -37,6 +37,17 @@ IDLE_DWELL = 1.5      # s; the controller drops to its idle gains 1 s after
 # turns (sweeps hours apart differ by up to 30 % on one line)
 VERIFY_SPEEDS = "8,10,12,15,20,25,30,40,60,100,150"
 VERIFY_PAIRS = 3
+# automatic tuning: the parameters that cut the motors' vibration on the
+# reference printer (docs/FINDINGS.md), in the order they are tried, each
+# with the values tried in turn above the one in use. The tops are the
+# values proven there; spd_kp 0.06 broke homing.
+AUTO_STEPS = (("speed loop", ("spd_kp",), (0.04, 0.05)),
+              ("observers", ("leso_wp", "leso_ws"), (6000.0,)),
+              ("current loop", ("cur_kp",), (3.25,)))
+IDLE_GAIN = "zazen_gain_spd_kp"   # follows spd_kp: the gain at rest stays
+AUTO_SPEEDS = "12,15,30,60,100"
+AUTO_PAIRS = 2
+AUTO_HOMINGS = 20
 HOMING_SPEED = 600.0  # mm/s of the moves between two homings
 HOMING_IDLE = 3.0     # s at rest before every second homing
 # the parameters today's findings single out, as the API names them
@@ -95,7 +106,10 @@ class K2MotorTuning:
                  "MOTOR=: tune the parameters one step at a time"),
                 ("MOTOR_TUNING_VERIFY",
                  "[MOTOR=x|y|xy] [PAIRS=3]: the stock values against the "
-                 "values in use, speed sweeps in random pairs")):
+                 "values in use, speed sweeps in random pairs"),
+                ("MOTOR_TUNING_AUTO",
+                 "[MOTOR=x|y|xy] [FROM_STOCK=1]: tune, check homing, save "
+                 "and verify in one run")):
             self.gcode.register_command(name, getattr(self, "cmd_" + name),
                                         desc=desc)
         printer.lookup_object("webhooks").register_endpoint(
@@ -911,63 +925,225 @@ class K2MotorTuning:
             current[n] = values[n]
         return bool(todo)
 
+    def _restore_values(self, gcmd, motor, values, current):
+        """After a failure: values back into RAM, keeping the original
+        error."""
+        try:
+            self._apply(motor, values, current)
+        except Exception as e:
+            logging.exception("k2_motor_tuning: write back failed")
+            gcmd.respond_info(
+                "k2_motor_tuning: could not write motor %s back (%s); run "
+                "MOTOR_TUNING_RESTORE FROM=boot" % (motor, e))
+
+    def _ab_sweeps(self, gcmd, motor, a, b, current, speeds, pairs, names):
+        """Speed sweeps with the values a and b in turn, each pair in random
+        order (sweeps hours apart differ by up to 30 %); b is in RAM
+        afterwards. names: what the progress calls a and b.
+        -> (sweeps, order)"""
+        sweeps, order = [], []
+        rng = random.Random()
+        for i in range(pairs):
+            pair = rng.sample(("a", "b"), 2)
+            order.append("".join(pair))
+            for side in pair:
+                if self._apply(motor, a if side == "a" else b, current):
+                    self._home_xy()
+                sw = self._sweep(gcmd, motor, speeds, ", pair %d, %s" % (
+                    i + 1, names[side == "b"]), self._done, self._total)
+                self._done += len(speeds)
+                sweeps.append(dict(sw, pair=i + 1, side=side))
+        if self._apply(motor, b, current):
+            self._home_xy()
+        return sweeps, order
+
+    def _verify(self, gcmd, motors, speeds, pairs):
+        """Stock values against the values in use, per motor.
+        -> {motor: report entry}"""
+        out = {}
+        for motor in motors:
+            a, b = self._stock_diff(motor)
+            if not a:
+                out[motor] = {"same": True}
+                continue
+            current = dict(b)
+            try:
+                sweeps, order = self._ab_sweeps(
+                    gcmd, motor, a, b, current, speeds, pairs,
+                    ("stock", "values in use"))
+            except BaseException:
+                self._restore_values(gcmd, motor, b, current)
+                raise
+            out[motor] = {"direction": strokes.MOTOR_DIRECTION[motor],
+                          "stock": a, "now": b, "order": order,
+                          "sweeps": sweeps,
+                          "summary": stats.verify_summary(sweeps, speeds)}
+        return out
+
     def cmd_MOTOR_TUNING_VERIFY(self, gcmd):
         self._check_ready()
         self._require_api()
         motors = self._motors(gcmd)
         pairs = gcmd.get_int("PAIRS", VERIFY_PAIRS, minval=2, maxval=5)
         speeds = self._speeds(gcmd, VERIFY_SPEEDS)
-        sides = {m: self._stock_diff(m) for m in motors}
-        todo = [m for m in motors if sides[m][0]]
+        todo = [m for m in motors if self._stock_diff(m)[0]]
         if not todo:
             raise gcmd.error("the motors run their stock values: nothing to "
                              "compare")
         result = {"format": store.FORMAT, "kind": "verify",
                   "created": store.stamp(),
                   "settings": {"speeds": speeds, "pairs": pairs,
-                               "accel": PASS_ACCEL, "chip": self.chip_name},
-                  "motors": {m: {"same": True} for m in motors}}
-        total = len(todo) * pairs * 2 * len(speeds)
-        done = 0
-        rng = random.Random()
+                               "accel": PASS_ACCEL, "chip": self.chip_name}}
+        self._done, self._total = 0, len(todo) * pairs * 2 * len(speeds)
         with self._run("verify", gcmd, PASS_ACCEL, max(speeds)):
-            for motor in todo:
-                a, b = sides[motor]
-                current = dict(b)
-                sweeps, order = [], []
-                try:
-                    for i in range(pairs):
-                        pair = rng.sample(("a", "b"), 2)
-                        order.append("".join(pair))
-                        for side in pair:
-                            if self._apply(motor, a if side == "a" else b,
-                                           current):
-                                self._home_xy()
-                            sw = self._sweep(gcmd, motor, speeds, ", pair %d, %s"
-                                             % (i + 1, "stock" if side == "a"
-                                                else "values in use"),
-                                             done, total)
-                            done += len(speeds)
-                            sweeps.append(dict(sw, pair=i + 1, side=side))
-                except BaseException:
-                    try:                       # keep the original error
-                        self._apply(motor, b, current)
-                    except Exception as e:
-                        logging.exception("k2_motor_tuning: write back failed")
-                        gcmd.respond_info(
-                            "k2_motor_tuning: could not write motor %s back "
-                            "(%s); run MOTOR_TUNING_RESTORE FROM=boot"
-                            % (motor, e))
-                    raise
-                if self._apply(motor, b, current):
-                    self._home_xy()
-                result["motors"][motor] = {
-                    "direction": strokes.MOTOR_DIRECTION[motor],
-                    "stock": a, "now": b, "order": order, "sweeps": sweeps,
-                    "summary": stats.verify_summary(sweeps, speeds)}
+            result["motors"] = self._verify(gcmd, motors, speeds, pairs)
         path, _ = report.write(self.data_dir, result)
         self.last_report = path
         gcmd.respond_info(report.verify_text(result) + "report: %s" % path)
+
+    # -- one-click run: tune, check homing, save, verify ---------------------
+    def _tune(self, gcmd, motor, best, current, stock, speeds, pairs,
+              result):
+        """Every step of AUTO_STEPS above the best values so far, against
+        them; a group ends at its first step not kept. best is updated in
+        place. -> the speed loop values kept, in order, from the first"""
+        kps = [{n: best[n] for n in ("spd_kp", IDLE_GAIN) if n in best}]
+        for group, names, ladder in AUTO_STEPS:
+            if any(n not in best for n in names):
+                continue
+            for v in ladder:
+                if v <= best[names[0]] * (1 + 1e-6):
+                    continue
+                cand = dict(best, **{n: v for n in names})
+                if names[0] == "spd_kp":
+                    cand.update(idle_gain(stock, best, v))
+                diff = [n for n in cand if not bounds.same(cand[n], best[n])]
+                sweeps, order = self._ab_sweeps(
+                    gcmd, motor, best, cand, current, speeds, pairs,
+                    ("best so far", "%s %g" % (group, v)))
+                summary = stats.verify_summary(sweeps, speeds)
+                kept = stats.step_kept(summary["pooled"], names[0] == "spd_kp")
+                result["steps"].append({
+                    "motor": motor, "group": group,
+                    "from": {n: best[n] for n in diff},
+                    "to": {n: cand[n] for n in diff}, "kept": kept,
+                    "order": order, "sweeps": sweeps, "summary": summary})
+                report.write(self.data_dir, result)
+                gcmd.respond_info("motor %s, %s %g: %s" % (
+                    motor, group, v, "kept" if kept else "not kept"))
+                if not kept:
+                    break
+                best.update(cand)
+                if names[0] == "spd_kp":
+                    kps.append({n: cand[n] for n in kps[0]})
+        return kps
+
+    def cmd_MOTOR_TUNING_AUTO(self, gcmd):
+        self._check_ready()
+        self._require_api()
+        motors = self._motors(gcmd)
+        from_stock = bool(gcmd.get_int("FROM_STOCK", 0))
+        speeds = [float(v) for v in AUTO_SPEEDS.split(",")]
+        vspeeds = [float(v) for v in VERIFY_SPEEDS.split(",")]
+        names = [n for _, ns, _ in AUTO_STEPS for n in ns] + [IDLE_GAIN]
+        start, best, stock = {}, {}, {}
+        for m in motors:
+            ram = self._backup(m, "before automatic tuning")["ram"]
+            stock[m] = store.read_json(os.path.join(
+                self.data_dir, "stock-%s.json" % m), "stock")["params"]["ram"]
+            start[m] = {n: float(ram[n]) for n in names
+                        if ram.get(n) is not None}
+            best[m] = {n: float(stock[m][n]) if from_stock
+                       and stock[m].get(n) is not None else v
+                       for n, v in start[m].items()}
+        result = {"format": store.FORMAT, "kind": "auto",
+                  "created": store.stamp(), "complete": False,
+                  "settings": {"speeds": speeds, "pairs": AUTO_PAIRS,
+                               "verify_speeds": vspeeds,
+                               "verify_pairs": VERIFY_PAIRS,
+                               "homings": AUTO_HOMINGS,
+                               "from_stock": from_stock, "accel": PASS_ACCEL,
+                               "chip": self.chip_name},
+                  "start": start, "steps": [], "homing": [], "saved": {}}
+        per_step = AUTO_PAIRS * 2 * len(speeds)
+        plan = {m: per_step * sum(1 for _, ns, ladder in AUTO_STEPS
+                                  if ns[0] in best[m] for v in ladder
+                                  if v > best[m][ns[0]] * (1 + 1e-6))
+                for m in motors}
+        self._done = 0
+        self._total = (sum(plan.values())
+                       + len(motors) * VERIFY_PAIRS * 2 * len(vspeeds))
+        current = {m: dict(start[m]) for m in motors}
+        fallback = start       # what a failure writes back
+        with self._run("auto", gcmd, PASS_ACCEL, HOMING_SPEED):
+            try:
+                kps = {}
+                for m in motors:
+                    end = self._done + plan[m]
+                    kps[m] = self._tune(gcmd, m, best[m], current[m],
+                                        stock[m], speeds, AUTO_PAIRS, result)
+                    self._done = end
+                while True:
+                    for m in motors:
+                        self._apply(m, best[m], current[m])
+                    self._home_xy()
+                    # the printer's own acceleration, as in a print
+                    run = self.gcode.run_script_from_command
+                    run("SET_VELOCITY_LIMIT ACCEL=%.1f" % self._accel[0])
+                    check = self._homing_check(gcmd, AUTO_HOMINGS)
+                    run("SET_VELOCITY_LIMIT ACCEL=%.1f" % self._accel[1])
+                    check["values"] = {m: dict(best[m]) for m in motors}
+                    result["homing"].append(check)
+                    if not check["error"]:
+                        break
+                    # one step back on the speed loop, once
+                    back = [m for m in motors if len(kps[m]) > 1]
+                    if not back or len(result["homing"]) > 1:
+                        raise self._error(
+                            "homing failed with the new values (%s): the "
+                            "values in use before the run are back, nothing "
+                            "saved" % check["error"])
+                    for m in back:
+                        kps[m].pop()
+                        best[m].update(kps[m][-1])
+                et = self.reactor.monotonic()
+                for m in motors:
+                    changed = {n: v for n, v in best[m].items()
+                               if not bounds.same(v, start[m][n])}
+                    if changed:
+                        keys = {self._api(params.config_key,
+                                          self.motor_control, m, n, et): v
+                                for n, v in changed.items()}
+                        result["saved"][m] = {
+                            "values": changed,
+                            "config_backup": self._persist(m, keys)}
+                fallback = best
+                self._progress(gcmd, "verifying: stock values against the "
+                               "new ones")
+                result["motors"] = self._verify(gcmd, motors, vspeeds,
+                                                VERIFY_PAIRS)
+            except BaseException as e:
+                if fallback is start:   # the verification restores its own
+                    for m in motors:
+                        self._restore_values(gcmd, m, start[m], current[m])
+                result["error"] = str(e)
+                report.write(self.data_dir, result)
+                raise
+        result.update(final=best, complete=True)
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.auto_text(result) + "report: %s" % path)
+
+
+def idle_gain(stock, values, spd_kp):
+    """{IDLE_GAIN: value} that keeps the speed loop's gain at rest where the
+    stock values have it (0.7 x 0.032 = 0.45 x 0.05), or {} when a value is
+    missing."""
+    if IDLE_GAIN not in values or any(stock.get(n) is None
+                                      for n in (IDLE_GAIN, "spd_kp")):
+        return {}
+    return {IDLE_GAIN: round(float(stock[IDLE_GAIN]) * float(stock["spd_kp"])
+                             / spd_kp, 2)}
 
 
 def compare_summary(blocks, dirs, pairs):

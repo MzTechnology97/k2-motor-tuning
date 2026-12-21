@@ -117,9 +117,16 @@ class Chip:
 
 
 START = {"spd_kp": 0.032, "spd_ki": 5.5, "pos_kp": 300.0, "leso_b0k": 1.0,
-         "iaib_filter_fc": 8000.0, "leso_z3k": 0.0}
-TABLE = {p["name"]: {"key": k, "writable": True}
-         for k, p in bounds.PARAMS.items()}
+         "iaib_filter_fc": 8000.0, "leso_z3k": 0.0, "leso_wp": 4000.0,
+         "leso_ws": 4000.0, "cur_kp": 2.5, "zazen_gain_spd_kp": 0.7}
+TABLE = dict({p["name"]: {"key": k, "writable": True}
+              for k, p in bounds.PARAMS.items()},
+             leso_wp={"key": "controller_leso_param_wp", "writable": True},
+             leso_ws={"key": "controller_leso_param_ws", "writable": True},
+             cur_kp={"key": "controller_cur_loop_pid_param_kp",
+                     "writable": True},
+             zazen_gain_spd_kp={"key": "zazen_param_zazen_gain_spd_kp",
+                                "writable": True})
 
 
 def ring(spd_kp):
@@ -397,6 +404,75 @@ def test_verify_stock_against_the_values_in_use(setup):
     plugin._backup("y", "test")               # stock = in use for motor y
     with pytest.raises(CommandError, match="nothing to compare"):
         plugin.cmd_MOTOR_TUNING_VERIFY(GCmd(MOTOR="y"))
+
+
+@pytest.fixture
+def auto(setup, monkeypatch):
+    monkeypatch.setattr(k2mt, "AUTO_SPEEDS", "12,25")
+    monkeypatch.setattr(k2mt, "VERIFY_SPEEDS", "12,25")
+    monkeypatch.setattr(k2mt, "VERIFY_PAIRS", 2)
+    monkeypatch.setattr(k2mt, "AUTO_HOMINGS", 3)
+    setup[0].th.ripple = {2: 10.0}
+    return setup
+
+
+def test_auto_tunes_saves_and_verifies(auto):
+    printer, plugin, tmp = auto
+    gcmd = GCmd(MOTOR="x")
+    plugin.cmd_MOTOR_TUNING_AUTO(gcmd)
+    rep = json.load(open(plugin.last_report))
+    # the fake answers spd_kp only: both speed loop steps kept, the idle
+    # gain follows, the other groups are tried once and not kept
+    assert [(s["group"], s["kept"]) for s in rep["steps"]] == [
+        ("speed loop", True), ("speed loop", True), ("observers", False),
+        ("current loop", False)]
+    assert rep["steps"][0]["to"] == {"spd_kp": 0.04,
+                                     "zazen_gain_spd_kp": 0.56}
+    assert rep["steps"][2]["to"] == {"leso_wp": 6000.0, "leso_ws": 6000.0}
+    assert rep["homing"][0]["ok"] == 3 and not rep["homing"][0]["error"]
+    saved = {"spd_kp": 0.05, "zazen_gain_spd_kp": 0.45}
+    assert rep["saved"]["x"]["values"] == saved
+    cfg = (tmp / "motor.cfg").read_text()
+    assert "x_controller_spd_loop_pid_param_kp: 0.05" in cfg
+    assert "x_zazen_param_zazen_gain_spd_kp: 0.45" in cfg
+    m = rep["motors"]["x"]
+    assert m["stock"] == {"spd_kp": 0.032, "zazen_gain_spd_kp": 0.7}
+    assert m["summary"]["overall"]["motor_um"]["change"] < -0.2
+    v = printer.motor.values["x"]
+    assert (v["spd_kp"], v["zazen_gain_spd_kp"], v["leso_wp"]) == (
+        0.05, 0.45, 4000.0)
+    assert "x" in printer.th.status["homed_axes"]
+    assert rep["complete"] and plugin.state == "idle"
+    assert "kept" in gcmd.msgs[-1] and "motor vibration" in gcmd.msgs[-1]
+    # again: nothing left to try, still a homing check and a verification
+    plugin.cmd_MOTOR_TUNING_AUTO(GCmd(MOTOR="x"))
+    rep = json.load(open(plugin.last_report))
+    assert [s["group"] for s in rep["steps"]] == ["observers", "current loop"]
+    assert not rep["saved"] and rep["motors"]["x"]["now"]["spd_kp"] == 0.05
+
+
+def test_auto_steps_back_when_homing_fails(auto):
+    printer, plugin, tmp = auto
+    real, calls = plugin._homing_check, []
+
+    def check(gcmd, count):
+        calls.append(dict(printer.motor.values["x"]))
+        if len(calls) == 1:
+            return {"count": count, "ok": 1, "error": "No trigger on x"}
+        return real(gcmd, count)
+    plugin._homing_check = check
+    plugin.cmd_MOTOR_TUNING_AUTO(GCmd(MOTOR="x"))
+    rep = json.load(open(plugin.last_report))
+    assert calls[0]["spd_kp"] == 0.05 and calls[1]["spd_kp"] == 0.04
+    assert rep["saved"]["x"]["values"] == {"spd_kp": 0.04,
+                                           "zazen_gain_spd_kp": 0.56}
+    # a second failure puts the values from before the run back
+    plugin._homing_check = lambda gcmd, count: {
+        "count": count, "ok": 0, "error": "No trigger on x"}
+    with pytest.raises(CommandError, match="homing failed"):
+        plugin.cmd_MOTOR_TUNING_AUTO(GCmd(MOTOR="x", FROM_STOCK=1))
+    assert printer.motor.values["x"]["spd_kp"] == 0.04
+    assert plugin.state == "idle"
 
 
 def test_homing_check(setup):

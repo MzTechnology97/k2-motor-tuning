@@ -136,13 +136,13 @@ def calibrate_text(result):
     return "\n".join(out) + "\n"
 
 
-def _pct(change):
+def _pct0(change):
     return "-" if change is None else "%+.0f %%" % (100 * change)
 
 
 def _ci(c):
     return ("" if c["lo"] is None else " (95 %% %s .. %s)"
-            % (_pct(c["lo"]), _pct(c["hi"])))
+            % (_pct0(c["lo"]), _pct0(c["hi"])))
 
 
 def verify_text(result):
@@ -169,13 +169,13 @@ def verify_text(result):
                         ("hum", "hum at standstill")):
             c = o[k]
             out.append("  %-24s %8s -> %-8s %s%s" % (
-                name, _num(c["a"]), _num(c["b"]), _pct(c["change"]), _ci(c)))
+                name, _num(c["a"]), _num(c["b"]), _pct0(c["change"]), _ci(c)))
         out.append("  %6s %10s %10s %8s" % ("mm/s", "stock um", "in use um",
                                             "change"))
         for r in m["summary"]["speeds"]:
             c = r["motor_um"]
             out.append("  %6g %10s %10s %8s%s" % (
-                r["speed"], _num(c["a"]), _num(c["b"]), _pct(c["change"]),
+                r["speed"], _num(c["a"]), _num(c["b"]), _pct0(c["change"]),
                 _ci(c)))
     return "\n".join(out) + "\n"
 

@@ -82,7 +82,7 @@ is the acceleration in the 200 to 600 Hz band.
 | observer poles 4000 → 2500 | clearly worse: noise +75 %, second order +44 % |
 | current loop kp 2.5 → 3.25 | noise at 25 mm/s -20 % |
 | position loop kp 300 → 400 (on the kept set) | second order at 25 mm/s -8 %, but ringing +13 to +24 % and more noise: rejected |
-| position loop kp 300 → 240, 200 (on the kept set) | ringing -8 to -17 % at 240 and -9 to -28 % at 200; noise and orders unchanged at 240. Not kept yet, see below |
+| position loop kp 300 → 240, 200 (on the kept set) | ringing -8 to -17 % at 240 and -9 to -28 % at 200; noise and orders unchanged at 240. Rejected: uneven filament cuts, see below |
 | speed loop ki 5.5 → 8/12 | small and mixed |
 | plant gain scale `leso_b0k` 1 → 1.5, 0.7 | no effect on ringing (within 4 %) |
 | current loop ki, current filter corner, `leso_wd`, `leso_z3k` | no clear effect |
@@ -197,20 +197,34 @@ Two sweeps taken hours apart differ by up to 30 % on a single line with
 nothing changed in between that should matter. A comparison of two sets of
 values needs sweeps taken in turns, A B B A, the way the A/B pairs are.
 
-## The position loop gain is a candidate, not a result
+## The position loop gain stays at 300
 
 A lower position loop gain rings less after acceleration and stop, on all
 four directions, and costs nothing in the measurements above. At 240 homing
 passed 20 of 20 and the moves at 30000 mm/s² and up to 800 mm/s ran with the
-same current and no fault. It stays at 300 for two reasons:
+same current and no fault. A lower gain also lets the motor lag more in
+accelerations: about 8 µm more at 240 and 15 µm more at 200, at
+20000 mm/s² (see the position lag above), for 8 to 17 % and 9 to 28 % less
+ringing.
 
-- the filament cut is the one move where the toolhead pushes against the
-  frame, and a softer position loop yields more there. Not tested: filament
-  was loaded;
-- a lower gain lets the motor lag more in accelerations: about 8 µm more at
-  240 and 15 µm more at 200, at 20000 mm/s² (see the position lag above),
-  for 8 to 17 % and 9 to 28 % less ringing. Whether that shows at a corner
-  needs a printed test.
+240 was in use for a day (2026-12-22/23) and is not kept:
+
+- a printed 50 mm vase cube at 300 and at 240 showed the same corners; the
+  ringing change is too small to see in a print;
+- three cutter strokes with an empty toolhead at 240 were clean, but with
+  filament loaded the cuts were uneven: some hit hard, one barely cut the
+  filament. The cut is the one move where the toolhead pushes against the
+  frame: the stroke goes to `cut_pos_x` and comes straight back, with only
+  0.4 mm beyond full actuation, and a softer position loop yields more under
+  the blade's load. The cutter sensor only sees the lever come back, so the
+  log shows nothing;
+- back at 300, seven unload and load cycles cut cleanly and evenly, with no
+  retry or motor error in the log.
+
+The tool no longer goes below 300 when it tunes this gain. A change to it
+has to be checked with real cuts, filament loaded. The depth the toolhead
+reaches in a cut was not measured; the link to the gain rests on the cuts
+heard and seen.
 
 ## The stock calibration and the motors' flash
 

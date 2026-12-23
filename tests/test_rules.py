@@ -56,7 +56,9 @@ def test_bounds_accept_and_refuse():
             ("x", KP, "abc", 0.032, False),
             ("x", KP, 0.05, 0.032, False),              # > 3 steps away
             ("x", "controller_leso_param_z3k", 0.2, 0.0, False),
-            ("x", KP, 0.035, 0.0, False)]:              # no ratio
+            ("x", KP, 0.035, 0.0, False),               # no ratio
+            ("x", "controller_pos_loop_pid_param_kp", 272.7, 300.0,
+             False)]:                                   # weak filament cuts
         with pytest.raises(bounds.BoundsError):
             bounds.check_write(motor, key, value, start, exp)
     assert bounds.check_write("y", "controller_leso_param_z3k", 0.2, 0.0,

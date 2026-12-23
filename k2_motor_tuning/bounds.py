@@ -21,7 +21,9 @@ PARAMS = {
         name="spd_ki", id=87, lo=2.0, hi=12.0, step=1.10, mul=True,
         target="settle_um"),
     "controller_pos_loop_pid_param_kp": dict(
-        name="pos_kp", id=70, lo=150.0, hi=450.0, step=1.10, mul=True,
+        # never below stock 300: at 240 some filament cuts came out weak (the
+        # cutter stroke reverses at cut_pos_x with only 0.4 mm of margin)
+        name="pos_kp", id=70, lo=300.0, hi=450.0, step=1.10, mul=True,
         target="settle_um"),
     "controller_leso_param_b0k": dict(
         name="leso_b0k", id=116, lo=0.5, hi=2.0, step=1.10, mul=True,

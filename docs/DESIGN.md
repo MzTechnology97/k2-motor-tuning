@@ -246,7 +246,7 @@ three kept steps per parameter in one run.
 |---|---|---|---|---|---|---|
 | 1 | speed loop kp (86) | `controller_spd_loop_pid_param_kp` | 0.032 | 0.015 to 0.06 | ×1.10 | `settle_um` |
 | 2 | speed loop ki (87) | `controller_spd_loop_pid_param_ki` | 5.5 | 2 to 12 | ×1.10 | `settle_um` |
-| 3 | position loop kp (70) | `controller_pos_loop_pid_param_kp` | 300 | 150 to 450 | ×1.10 | `settle_um` |
+| 3 | position loop kp (70) | `controller_pos_loop_pid_param_kp` | 300 | 300 to 450 (below 300 the filament cuts came out uneven, see FINDINGS) | ×1.10 | `settle_um` |
 | 4 | plant gain scale b0k (116) | `controller_leso_param_b0k` | 1.0 | 0.5 to 2.0 | ×1.10 | `settle_um` |
 | 5 | phase-current filter corner (130) | `controller_cur_filter_param_fc` | 8000 Hz | 3000 to 10000 | 1000 Hz | `hf` |
 | opt | disturbance compensation z3k (118) | `controller_leso_param_z3k` | 0 | 0 to 1 | +0.2 | `settle_um`; only with `EXPERIMENTAL=1` |

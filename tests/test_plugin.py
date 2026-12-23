@@ -146,7 +146,9 @@ class Motor:
         th.ring = ring(START["spd_kp"])
 
     def get_status(self, et):
-        axes = {a: {"firmware": "mot2_002_071", "param_version": 583,
+        # like Kalico after a restart: the table is known only once read
+        axes = {a: {"firmware": "mot2_002_071" if self.dumped else None,
+                    "param_version": 583,
                     "writable": True, "errors": {}, "boot": dict(START),
                     "values": dict(v) if self.dumped else {},
                     "flash": dict(START)}

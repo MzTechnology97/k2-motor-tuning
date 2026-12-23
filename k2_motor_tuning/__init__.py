@@ -721,13 +721,14 @@ class K2MotorTuning:
         name = gcmd.get("PARAM")
         value = gcmd.get_float("VALUE")
         experimental = bool(gcmd.get_int("EXPERIMENTAL", 0))
+        for m in motors:
+            self._backup(m, "before MOTOR_TUNING_SET %s" % name)
+        # after the backup read: Kalico knows a motor's table only once read
         et = self.reactor.monotonic()
         keys = {}
         if gcmd.get_int("SAVE", 0):
             keys = {m: self._api(params.config_key, self.motor_control, m,
                                  name, et) for m in motors}
-        for m in motors:
-            self._backup(m, "before MOTOR_TUNING_SET %s" % name)
         res = self._api(params.set_value, self.motor_control, motors, name,
                         value, experimental)
         lines = ["motor %s %s: %s -> %s, read back %s" % (

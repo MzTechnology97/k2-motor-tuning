@@ -218,6 +218,12 @@ Kalico's smoothing target and a square corner velocity of 10 mm/s.
 
 - X: nothing to correct. The configured shaper removes the resonance with
   either set.
+- X with MZV instead is slightly worse with the kept values: MZV at 50 Hz
+  leaves 3.8 to 4.0 % against 3.0 % with stock, and in the speed loop series
+  1.4, 2.3 to 2.7, 3.1 and 3.6 % at a gain of 0.025, 0.032, 0.04 and 0.05. MZV
+  has a second minimum near 32 Hz, far below the 51.6 Hz resonance; once 50 Hz
+  leaves this much, a tool names that one. It is a poor choice: about 2400
+  mm/s² against 7100 at 50 Hz and 5000 for the configured 2HUMP_EI.
 - Y: the kept values lower the peak by a fifth and move it up by 2 to 3 Hz,
   away from the configured shaper, which now leaves 1.5 % instead of 0.3 %.
   Kalico's fit for the kept values is MZV at 43.2 Hz (0.7 % left).

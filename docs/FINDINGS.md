@@ -143,6 +143,81 @@ After a Klipper restart the kept values came back from the config file as
 written, and homing passed 20 of 20 with the plugin's own
 `MOTOR_TUNING_HOMING`.
 
+## Input shaping: stock against kept values
+
+2026-12-24, controllers at 61 to 62 °C. Kalico's `TEST_RESONANCES` on X and
+on Y (20 to 135 Hz, 1 Hz/s, sweeping), every set of values twice, in turns
+(A B C D D C B A), values changed in RAM on both motors. 36 runs. The two
+runs of a set agree within 4 % on every number below. Kalico's own shaper
+code then gives, for a spectrum, the vibration a shaper leaves and the
+acceleration it allows.
+
+What started this: two Shake&Tune graphs of X, where the recommendation
+changed from MZV at 50 Hz with the stock values to a 2HUMP_EI at 42 Hz with
+the kept ones. That reading is wrong. On this X axis several fits leave
+under 0.1 %, and which of them a tool names depends on differences far below
+anything that matters; the MZV fit jumped the same way, from 50 to 32 Hz, in
+a repeat with the stock values. The recommended shaper of one run does not
+compare two sets of values. The numbers below do.
+
+| | X stock | X kept | Y stock | Y kept |
+|---|---|---|---|---|
+| Largest peak, Hz | 51.6 | 51.6 | 40.7 | 42.2 to 43.8 |
+| Height of that peak | 78 | 77 | 139 | 110 |
+| Vibration over the whole band | 1024 | 997 | 1473 | 1444 |
+| Left by the configured shaper | 0.1 % | 0.0 % | 0.3 % | 1.5 % |
+| Max accel, at most 0.5 % left | 5540 | 5980 | 4600 | 4520 |
+| Max accel, at most 1 % left | 5980 | 6370 | 4820 | 5170 |
+| Max accel, at most 2 % left | 6440 | 6840 | 5170 | 5520 |
+
+Peak and band are in the spectrum's own units, in thousands. The configured
+shapers are 2HUMP_EI at 71.6 Hz on X and MZV at 40.0 Hz on Y, calibrated in
+October with the stock values. "Max accel" is the highest acceleration any
+shaper type and frequency allows while it leaves no more than that share, at
+Kalico's smoothing target and a square corner velocity of 10 mm/s.
+
+- X: nothing to correct. The configured shaper removes the resonance with
+  either set.
+- Y: the kept values lower the peak by a fifth and move it up by 2 to 3 Hz,
+  away from the configured shaper, which now leaves 1.5 % instead of 0.3 %.
+  Kalico's fit for the kept values is MZV at 43.2 Hz (0.7 % left).
+- With a shaper fitted again, the kept values allow 6 to 8 % more
+  acceleration than stock for the same vibration left, on both axes, except
+  at the strictest level on Y.
+
+The speed loop gain alone, with the rest of the kept set:
+
+| Speed loop kp | 0.025 | 0.032 | 0.04 | 0.05 |
+|---|---|---|---|---|
+| X peak height | 93 | 82 | 80 | 78 |
+| Y peak, Hz | 40.7 | 42.2 | 42.2 | 42.2 to 43.8 |
+| Y peak height | 193 | 141 | 123 | 111 |
+| Y, left by MZV at 40.0 Hz | 0.0 % | 0.4 % | 0.9 % | 1.6 % |
+| X max accel, at most 0.5 % left | 5610 | 5610 | 5910 | 6060 |
+| Y max accel, at most 1 % left | 4820 | 4820 | 5050 | 5170 |
+
+A stiffer speed loop damps the Y resonance: the peak falls by 43 % from 0.025
+to 0.05 and gets wider. On X the current loop gain and the observer poles
+change nothing (single Shake&Tune runs, one value put back at a time).
+
+Other values, on the kept set:
+
+| Change | Peak height X / Y | Max accel X at 0.5 % / Y at 1 % |
+|---|---|---|
+| speed loop ki 5.5 → 9 | +18 % / +34 % | +6 % / +7 % |
+| speed loop ki 5.5 → 3 | -13 % / -17 % | -5 % / -9 % |
+| position loop kp 300 → 360 | +9 % / +17 % | +4 % / +5 % |
+
+These trade damping against a narrower peak. A narrower peak suits the
+shaper, but a higher one also answers more to what no shaper removes, such as
+the motors' electrical orders crossing the resonance at low speed. None of
+them is kept.
+
+So the kept values do not harm input shaping, but they move the Y resonance:
+the shaper has to be calibrated again after tuning, as the design says, and
+on this printer that had not been done. The plugin's own strokes do not show
+any of this.
+
 ## The position lag
 
 The telemetry reads one signal per request, so reference and feedback are
@@ -250,8 +325,8 @@ electrical order: an offset error does not produce it.
 
 - Homing with these gains on a cold printer. A failed `G28` is a failed
   print start, so this matters more than any number above.
-- Any effect on a printed part. No print has been made with these values, and
-  input shaping has not been recalibrated.
+- Any effect on a printed part, beyond one vase cube with unchanged corners.
+  The Y shaper on this printer is still the October one.
 - Why the current needed to accelerate is three to five times lower than the
   mass and the controller's plant gain suggest.
 - The limits above 800 mm/s and 30000 mm/s².
@@ -266,3 +341,8 @@ before keeping a speed loop gain, and its three steps of 10 % per run cannot
 reach the values kept here. A before/after comparison must take its sweeps
 in turns, not hours apart. Those come next, then one command that runs
 baseline, tuning, verification and a before/after report.
+
+It also has no resonance measurement. A tuning run should end with the
+resonance test on X and Y, before and after, report peak, damping and the
+acceleration a shaper allows at equal vibration left, and propose the new
+shaper values.

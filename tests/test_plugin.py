@@ -8,6 +8,7 @@ import contextlib
 import json
 import math
 import os
+import tempfile
 
 import numpy as np
 import pytest
@@ -30,6 +31,9 @@ class ConfigError(Exception):
 class Reactor:
     def monotonic(self):
         return 100.0
+
+    def pause(self, waketime):
+        pass
 
 
 class Toolhead:
@@ -172,7 +176,8 @@ class Motor:
                            "readback": float(np.float32(value))})
             self.values[axis][name] = value
             self.writes.append((axis, name, value))
-        self.th.status["homed_axes"] = "z"
+        self.th.status["homed_axes"] = (
+            "z" if "z" in self.th.status["homed_axes"] else "")
         self.th.ring = ring(self.values["x"]["spd_kp"])
         if self.th.ripple:              # the orders fall as spd_kp rises
             self.th.ripple = {2: 10.0 * 0.032 / self.values["x"]["spd_kp"]}
@@ -192,6 +197,7 @@ class GCode:
     def __init__(self, th):
         self.th, self.commands, self.scripts, self.msgs = th, {}, [], []
         self.homings, self.homing_fails_at = 0, None
+        self.tested = []
 
     def register_command(self, name, func, desc=None):
         self.commands[name] = func
@@ -209,6 +215,21 @@ class GCode:
             self.th.status["homed_axes"] = "xy" + (
                 "z" if "z" in self.th.status["homed_axes"] else "")
             self.th.pos[:2] = [0.0, 0.0]
+            return
+        if script.startswith("TEST_RESONANCES"):
+            # Kalico's CSV: one resonance, moved up by the speed loop gain
+            # as on the reference printer's Y axis
+            axis, name = script.split()[1][-1].lower(), script.split()[3][5:]
+            self.tested.append((axis, self.motor.values["x"]["spd_kp"]))
+            f = np.arange(5.0, 200.0, 1.5625)
+            f0 = {"x": 52.0, "y": 41.0 + 150.0 * (
+                self.motor.values["x"]["spd_kp"] - 0.032)}[axis]
+            psd = 1e5 * f / (1.0 + ((f - f0) / (0.1 * f0)) ** 2)
+            with open(os.path.join(tempfile.gettempdir(), "resonances_%s_%s"
+                                   ".csv" % (axis, name)), "w") as out:
+                out.write("freq,psd_x,psd_y,psd_z,psd_xyz,accel_per_hz\n")
+                out.writelines("%.1f,0,0,0,%.3e,135.0\n" % row
+                               for row in zip(f, psd))
             return
         for part in script.split()[1:]:
             k, v = part.split("=")
@@ -256,6 +277,11 @@ class Printer:
         self.objects = {
             "toolhead": self.th,
             "gcode": GCode(self.th),
+            "configfile": Obj(get_status=lambda et: {"settings": {
+                "input_shaper": {"shaper_type": "mzv",
+                                 "shaper_type_x": "2hump_ei",
+                                 "shaper_freq_x": 71.6,
+                                 "shaper_freq_y": 40.0}}}),
             "webhooks": Obj(register_endpoint=lambda path, cb: None),
             "lis2dw": Chip(self.th),
             "resonance_tester": Obj(accel_chip_names=[("xy", "lis2dw")],
@@ -265,6 +291,7 @@ class Printer:
                 "state": self.print_state}),
             "virtual_sdcard": Obj(is_active=lambda: False),
         }
+        self.objects["gcode"].motor = self.motor
 
     def lookup_object(self, name, default=SENT):
         if name in self.objects:
@@ -408,8 +435,58 @@ def test_verify_stock_against_the_values_in_use(setup):
         plugin.cmd_MOTOR_TUNING_VERIFY(GCmd(MOTOR="y"))
 
 
+def test_resonance_stock_against_the_values_in_use(setup, monkeypatch):
+    printer, plugin, tmp = setup
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    gcode = printer.objects["gcode"]
+    printer.th.status["homed_axes"] = "xy"
+    with pytest.raises(CommandError, match="Z is not homed"):
+        plugin.cmd_MOTOR_TUNING_RESONANCE(GCmd())
+    printer.th.status["homed_axes"] = "xyz"
+    # motors at their stock values: the values in use only
+    plugin.cmd_MOTOR_TUNING_RESONANCE(GCmd(PAIRS=1))
+    r = json.load(open(plugin.last_report))["resonance"]
+    assert r["same"] and r["axes"]["y"]["a"] is None
+    assert r["axes"]["y"]["b"]["peak_hz"] == pytest.approx(41.0, abs=1.0)
+    assert r["axes"]["y"]["proposal"] is None
+    for m in "xy":
+        plugin.cmd_MOTOR_TUNING_SET(GCmd(MOTOR=m, PARAM="spd_kp", VALUE=0.05))
+    gcode.run_script_from_command("G28 X Y")
+    gcode.tested, homings = [], gcode.homings
+    gcmd = GCmd()
+    plugin.cmd_MOTOR_TUNING_RESONANCE(gcmd)
+    rep = json.load(open(plugin.last_report))
+    r = rep["resonance"]
+    # in use, stock, stock, in use: two switches, X and Y homed after each
+    assert [kp for _, kp in gcode.tested] == [0.05] * 2 + [0.032] * 4 + [
+        0.05] * 2
+    assert gcode.homings == homings + 2
+    assert r["stock"]["y"] == {"spd_kp": 0.032} and r["order"] == "baab"
+    y = r["axes"]["y"]
+    assert y["a"]["peak_hz"] < y["b"]["peak_hz"]
+    assert y["b"]["configured"]["left"] > y["a"]["configured"]["left"]
+    # the configured type at the frequency that fits the moved resonance
+    assert y["proposal"]["type"] == "mzv"
+    assert 41.0 < y["proposal"]["freq"] < 47.0
+    assert y["proposal"]["left"] < y["b"]["configured"]["left"]
+    assert r["axes"]["x"]["proposal"] is None
+    assert len(y["runs"]) == 4 and len(y["b"]["spectrum"]["freq"]) > 100
+    assert "set shaper_freq_y" in gcmd.msgs[-1]
+    assert "keep 2hump_ei 71.6 Hz" in gcmd.msgs[-1]
+    assert printer.motor.values["y"]["spd_kp"] == 0.05
+    assert plugin.state == "idle"
+    assert not [f for f in os.listdir(tmp) if f.startswith("resonances_")]
+    # a failure on the stock side writes the values in use back
+    gcode.homing_fails_at = gcode.homings + 1
+    with pytest.raises(CommandError):
+        plugin.cmd_MOTOR_TUNING_RESONANCE(GCmd())
+    assert printer.motor.values["x"]["spd_kp"] == 0.05
+    assert printer.motor.values["y"]["spd_kp"] == 0.05
+
+
 @pytest.fixture
 def auto(setup, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(setup[2]))
     monkeypatch.setattr(k2mt, "AUTO_SPEEDS", "12,25")
     monkeypatch.setattr(k2mt, "VERIFY_SPEEDS", "12,25")
     monkeypatch.setattr(k2mt, "VERIFY_PAIRS", 2)
@@ -446,9 +523,15 @@ def test_auto_tunes_saves_and_verifies(auto):
     assert "x" in printer.th.status["homed_axes"]
     assert rep["complete"] and plugin.state == "idle"
     assert "kept" in gcmd.msgs[-1] and "motor vibration" in gcmd.msgs[-1]
-    # again: nothing left to try, still a homing check and a verification
+    # the run ends with the resonance test and the shaper it calls for
+    assert rep["resonance"]["axes"]["y"]["proposal"]["type"] == "mzv"
+    assert "set shaper_freq_y" in gcmd.msgs[-1]
+    # again: nothing left to try, still a homing check and a verification;
+    # no resonance test without Z homed
+    printer.th.status["homed_axes"] = "xy"
     plugin.cmd_MOTOR_TUNING_AUTO(GCmd(MOTOR="x"))
     rep = json.load(open(plugin.last_report))
+    assert rep["resonance"] == {"skipped": "Z is not homed"}
     assert [s["group"] for s in rep["steps"]] == ["observers", "current loop"]
     assert not rep["saved"] and rep["motors"]["x"]["now"]["spd_kp"] == 0.05
 

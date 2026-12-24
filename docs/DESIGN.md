@@ -230,6 +230,28 @@ take away; the verification at the end shows the noise of the whole set
 against stock. The tops of the steps are the values proven on one printer;
 the run never goes above them.
 
+`MOTOR_TUNING_RESONANCE` answers what the strokes and sweeps cannot: what
+the new values do to input shaping. Stiffer loops move the frame's
+resonances by a few hertz ([findings](FINDINGS.md)), and a shaper set for
+the old peak then leaves more vibration. The command runs Kalico's own
+`TEST_RESONANCES` on X and Y, through G-code and the CSV file it saves,
+with the stock values and the values in use in turns (in use, stock, stock,
+in use, so drift cancels and the run starts and ends on the values in use),
+and switches both motors together because each axis of a CoreXY moves both.
+`resonance.py` works the spectra out as Klipper's `shaper_calibrate.py`
+does, with numpy alone and the same shaper definitions, so the figures are
+those of `SHAPER_CALIBRATE`: the share of the vibration a shaper leaves and
+the acceleration at which it smooths as much as Klipper accepts. Two sets
+of motor values are compared by the acceleration a shaper allows for the
+same vibration left (1 % and 2 %), over every type and frequency, not by
+the shaper a calibration recommends: between two shapers that both leave
+next to nothing the recommendation changes from run to run. For the same
+reason a new frequency is proposed only when the configured shaper leaves
+more than 1 %, and then for the configured type. The command does not write
+the input shaper: `[input_shaper]` usually lives in the printer's own
+configuration, and the page offers `SET_INPUT_SHAPER` to try the value.
+The automatic run ends with this test when Z is homed.
+
 An independent check, outside this tool: the vibrations profile of
 [Wobblescope](https://github.com/mjonuschat/wobblescope) recorded with the
 stock values and again with the tuned ones. Both tools move the toolhead, so
@@ -440,7 +462,8 @@ docs/
 Commands: `MOTOR_TUNING_STATUS`, `MOTOR_TUNING_MEASURE`,
 `MOTOR_TUNING_LIMITS`, and with the API `MOTOR_TUNING_BACKUP`,
 `MOTOR_TUNING_RESTORE`, `MOTOR_TUNING_SET`, `MOTOR_TUNING_COMPARE`,
-`MOTOR_TUNING_CALIBRATE`, `MOTOR_TUNING_VERIFY`.
+`MOTOR_TUNING_CALIBRATE`, `MOTOR_TUNING_VERIFY`, `MOTOR_TUNING_AUTO`,
+`MOTOR_TUNING_RESONANCE`.
 
 The web page (`web/`, one HTML file, one script, one style sheet, no build)
 is served by nginx at `/server/k2-motor-tuning/` and linked from Mainsail's

@@ -207,13 +207,80 @@ def auto_text(result):
     if "motors" in result:
         out += ["", verify_text(dict(result, settings=dict(
             result["settings"], pairs=result["settings"]["verify_pairs"])))]
+    if "resonance" in result:
+        out += ["Resonance and input shaping"] + resonance_lines(
+            result["resonance"])
     return "\n".join(out) + "\n"
+
+
+def _shaper(s):
+    return "%s %g Hz" % (s["type"], s["freq"])
+
+
+def resonance_lines(r):
+    """The resonance tests of a run: per axis the spectrum's figures with the
+    stock values and the values in use, and what to do with the shaper."""
+    if r.get("skipped"):
+        return ["resonance test skipped: %s" % r["skipped"]]
+    if r["same"]:
+        out = ["the motors run their stock values: %d tests per axis"
+               % r["pairs"]]
+    else:
+        out = ["motor %s: %s" % (m, ", ".join(
+            "%s %g -> %g" % (k, r["stock"][m][k], r["now"][m][k])
+            for k in sorted(r["stock"][m])) or "stock values")
+            for m in sorted(r["stock"])]
+    for axis, e in sorted(r["axes"].items()):
+        a, b = e["a"], e["b"]
+
+        def row(name, get, fmt="%.4g", change=False):
+            va, vb = get(a) if a else None, get(b)
+            out.append(("  %-28s %10s %10s %s" % (
+                name, _num(va, fmt), _num(vb, fmt),
+                _pct0(vb / va - 1) if change and va and vb else "")).rstrip())
+        out += ["", "%-30s %10s %10s" % (axis.upper() + " axis", "stock",
+                                         "in use")]
+        row("resonance peak [Hz]", lambda m: m["peak_hz"])
+        row("peak height", lambda m: m["peak"], "%.0f", True)
+        row("vibration, whole band", lambda m: m["band"], "%.0f", True)
+        if b["configured"]:
+            row("left by %s [%%]" % _shaper(b["configured"]),
+                lambda m: 100 * m["configured"]["left"], "%.1f")
+        for i, acc in enumerate(b["accel"]):
+            row("max accel, %g %% left" % (100 * acc["level"]),
+                lambda m: m["accel"][i].get("max_accel"), "%.0f", True)
+        p = e["proposal"]
+        if p:
+            out += ["  input shaper: set shaper_freq_%s: %g in [input_shaper] "
+                    "(%s leaves %.1f %% instead of %.1f %%)" % (
+                        axis, p["freq"], p["type"], 100 * p["left"],
+                        100 * b["configured"]["left"]),
+                    "  to try it until the next restart: SET_INPUT_SHAPER "
+                    "SHAPER_FREQ_%s=%g" % (axis.upper(), p["freq"])]
+        elif b["configured"]:
+            out.append("  input shaper: keep %s" % _shaper(b["configured"]))
+        else:
+            out.append("  input shaper: none of the known types is set for "
+                       "this axis; SHAPER_CALIBRATE finds one")
+    out += ["", "max accel: the highest acceleration Klipper suggests for a "
+            "shaper that leaves that share of the vibration, whatever its "
+            "type. It compares two sets of motor values; it is not a limit "
+            "of the printer."]
+    return out
+
+
+def resonance_text(result):
+    return "\n".join(
+        ["Motor tuning, resonance test %s: Kalico's TEST_RESONANCES on X and "
+         "Y, stock values and values in use in turns" % result["created"]]
+        + resonance_lines(result["resonance"])) + "\n"
 
 
 TEXT = {"measure": measure_text, "limits": limits_text, "sweep": sweep_text,
         "homing": homing_text,
         "compare": compare_text, "calibrate": calibrate_text,
-        "verify": verify_text, "auto": auto_text}
+        "verify": verify_text, "auto": auto_text,
+        "resonance": resonance_text}
 
 
 def write(data_dir, result):

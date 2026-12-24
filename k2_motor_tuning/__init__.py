@@ -9,11 +9,12 @@ import contextlib
 import logging
 import os
 import random
+import tempfile
 
 import numpy as np
 
-from . import (analysis, bounds, guards, limits, params, report, stats,
-               store, strokes)
+from . import (analysis, bounds, guards, limits, params, report, resonance,
+               stats, store, strokes)
 
 TRAVEL_SPEED = 150.0
 Z_SPEED = 10.0
@@ -23,7 +24,7 @@ SECTION = "motor_control"
 ALL_DIRECTIONS = ("x", "y", "mx", "my")
 TUNE_SPEEDS = (50.0, 150.0, 300.0)
 TUNE_ACCEL = 10000.0
-WRITE_RUNS = ("compare", "calibrate", "verify", "auto")
+WRITE_RUNS = ("compare", "calibrate", "verify", "auto", "resonance")
 # constant-speed passes: path speeds on the motor's own diagonal. Chosen so
 # that the electrical orders cross the frame resonance and the full step
 # line stays in the accelerometer's range.
@@ -50,6 +51,10 @@ AUTO_PAIRS = 2
 AUTO_HOMINGS = 20
 HOMING_SPEED = 600.0  # mm/s of the moves between two homings
 HOMING_IDLE = 3.0     # s at rest before every second homing
+# resonance: Kalico's own test on X and Y, stock values and values in use in
+# turns; about four minutes per turn
+RESONANCE_PAIRS = 2
+RESONANCE_NAME = "k2mt"
 # the parameters today's findings single out, as the API names them
 SHOWN_VALUES = ("spd_kp", "spd_ki", "pos_kp", "leso_wp", "leso_ws", "cur_kp",
                 "zazen_gain_spd_kp")
@@ -109,7 +114,11 @@ class K2MotorTuning:
                  "values in use, speed sweeps in random pairs"),
                 ("MOTOR_TUNING_AUTO",
                  "[MOTOR=x|y|xy] [FROM_STOCK=1]: tune, check homing, save "
-                 "and verify in one run")):
+                 "and verify in one run"),
+                ("MOTOR_TUNING_RESONANCE",
+                 "[PAIRS=2]: Kalico's resonance test on X and Y with the "
+                 "stock values and the values in use, and what it means "
+                 "for input shaping")):
             self.gcode.register_command(name, getattr(self, "cmd_" + name),
                                         desc=desc)
         printer.lookup_object("webhooks").register_endpoint(
@@ -1002,6 +1011,122 @@ class K2MotorTuning:
         self.last_report = path
         gcmd.respond_info(report.verify_text(result) + "report: %s" % path)
 
+    # -- resonance: what the values in use mean for input shaping ------------
+    def _z_homed(self):
+        th = self.printer.lookup_object("toolhead")
+        return "z" in th.get_status(self.reactor.monotonic())["homed_axes"]
+
+    def _shapers(self):
+        """What [input_shaper] sets per axis: {axis: (type, Hz) or None}"""
+        cf = self.printer.lookup_object("configfile", None)
+        s = (cf.get_status(self.reactor.monotonic())["settings"]
+             .get("input_shaper") if cf is not None else None) or {}
+        out = {}
+        for axis in "xy":
+            kind = s.get("shaper_type_" + axis) or s.get("shaper_type")
+            freq = float(s.get("shaper_freq_" + axis) or 0.0)
+            out[axis] = ((kind, freq) if kind in resonance.KNOWN and freq > 0
+                         else None)
+        return out
+
+    def _resonance_test(self, axis):
+        """Kalico's TEST_RESONANCES on one axis. -> (freqs, psd)"""
+        path = os.path.join(tempfile.gettempdir(), "resonances_%s_%s.csv"
+                            % (axis, RESONANCE_NAME))
+        self.gcode.run_script_from_command(
+            "TEST_RESONANCES AXIS=%s OUTPUT=resonances NAME=%s"
+            % (axis.upper(), RESONANCE_NAME))
+        try:
+            with open(path) as f:
+                head = f.readline()
+                data = np.loadtxt(f, delimiter=",", ndmin=2)
+            os.remove(path)
+        except (OSError, ValueError) as e:
+            raise self._error("cannot read the resonance test's result %s "
+                              "(%s)" % (path, e))
+        if not head.startswith("freq,psd_x,psd_y,psd_z,psd_xyz") \
+                or len(data) < 10:
+            raise self._error("unexpected resonance data in %s" % path)
+        return data[:, 0], data[:, 4]
+
+    def _resonance(self, gcmd, pairs):
+        """Kalico's resonance test on X and Y with the stock values and the
+        values in use, in turns. Both motors switch together: on a CoreXY
+        each axis moves both. The values in use are in RAM afterwards.
+        -> report entry"""
+        th = self.printer.lookup_object("toolhead")
+        scv = th.get_status(self.reactor.monotonic())["square_corner_velocity"]
+        a, b = {}, {}
+        for m in "xy":
+            if not os.path.exists(os.path.join(self.data_dir,
+                                               "stock-%s.json" % m)):
+                self._backup(m, "before the resonance test")
+            a[m], b[m] = self._stock_diff(m)
+        same = not (a["x"] or a["y"])
+        # b a a b: starts and ends on the values in use
+        sides = "b" * pairs if same else "".join(
+            ("ba", "ab")[i % 2] for i in range(pairs))
+        current = {m: dict(b[m]) for m in "xy"}
+        spectra = {axis: {"a": [], "b": []} for axis in "xy"}
+        done = 0
+        try:
+            for side in sides + "b":       # the last one only switches back
+                if any([self._apply(m, (a if side == "a" else b)[m],
+                                    current[m]) for m in "xy"]):
+                    self._home_xy()
+                if done == 2 * len(sides):
+                    break
+                for axis in "xy":
+                    self._check_stop()
+                    self._progress(gcmd, "resonance test %s, %s" % (
+                        axis.upper(), "stock values" if side == "a"
+                        else "values in use"), done, 2 * len(sides))
+                    spectra[axis][side].append(self._resonance_test(axis))
+                    done += 1
+        except BaseException:
+            for m in "xy":
+                self._restore_values(gcmd, m, b[m], current[m])
+            raise
+        self._progress(gcmd, "resonance test: working out the shapers")
+        shapers = self._shapers()
+        axes = {}
+        for axis in "xy":
+            entry = {"runs": []}
+            for side in "ab":
+                runs = spectra[axis][side]
+                if len({len(f) for f, _ in runs}) > 1:
+                    raise self._error("the resonance tests gave spectra of "
+                                      "different lengths")
+                for f, p in runs:
+                    hz, height = resonance.peak(f, p)
+                    entry["runs"].append({"side": side, "peak_hz": hz,
+                                          "peak": height})
+                entry[side] = resonance.metrics(
+                    runs[0][0], np.mean([p for _, p in runs], axis=0),
+                    shapers[axis], scv) if runs else None
+                self.reactor.pause(self.reactor.monotonic() + 0.05)
+            entry["proposal"] = resonance.proposal(entry["b"])
+            axes[axis] = entry
+        return {"pairs": pairs, "scv": scv, "same": same, "order": sides,
+                "stock": a, "now": b, "axes": axes}
+
+    def cmd_MOTOR_TUNING_RESONANCE(self, gcmd):
+        self._check_ready()
+        self._require_api()
+        if not self._z_homed():
+            raise gcmd.error(
+                "Z is not homed: Kalico's resonance test moves to its probe "
+                "point. Home all axes first, with the bed clear")
+        pairs = gcmd.get_int("PAIRS", RESONANCE_PAIRS, minval=1, maxval=4)
+        result = {"format": store.FORMAT, "kind": "resonance",
+                  "created": store.stamp(),
+                  "settings": {"chip": self.chip_name}}
+        with self._run("resonance", gcmd, PASS_ACCEL, TRAVEL_SPEED):
+            result["resonance"] = self._resonance(gcmd, pairs)
+        path, _ = report.write(self.data_dir, result)
+        self.last_report = path
+        gcmd.respond_info(report.resonance_text(result) + "report: %s" % path)
+
     # -- one-click run: tune, check homing, save, verify ---------------------
     def _tune(self, gcmd, motor, best, current, stock, speeds, pairs,
               result):
@@ -1123,6 +1248,11 @@ class K2MotorTuning:
                                "new ones")
                 result["motors"] = self._verify(gcmd, motors, vspeeds,
                                                 VERIFY_PAIRS)
+                # the tuned values move the resonances a little: the run
+                # ends with what that means for the input shaper
+                result["resonance"] = (
+                    self._resonance(gcmd, RESONANCE_PAIRS) if self._z_homed()
+                    else {"skipped": "Z is not homed"})
             except BaseException as e:
                 if fallback is start:   # the verification restores its own
                     for m in motors:

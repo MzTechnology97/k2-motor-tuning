@@ -342,7 +342,8 @@ reach the values kept here. A before/after comparison must take its sweeps
 in turns, not hours apart. Those come next, then one command that runs
 baseline, tuning, verification and a before/after report.
 
-It also has no resonance measurement. A tuning run should end with the
-resonance test on X and Y, before and after, report peak, damping and the
-acceleration a shaper allows at equal vibration left, and propose the new
-shaper values.
+It had no resonance measurement either. Since 2026-12-24
+`MOTOR_TUNING_RESONANCE` runs the resonance test on X and Y with the stock
+values and the values in use, reports peak, vibration and the acceleration
+a shaper allows at equal vibration left, and proposes the shaper frequency;
+the automatic run ends with it.

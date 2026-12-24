@@ -36,7 +36,7 @@ const TABS = [['overview', 'Overview'], ['parameters', 'Parameters'],
   ['console', 'Console']];
 
 const S = {connected: false, klippy: null, status: {}, api: null, files: [],
-  reports: [], report: null, reportName: null, stock: {}, verify: null, console: [], readAt: null,
+  reports: [], report: null, reportName: null, stock: {}, verify: null, resonance: null, console: [], readAt: null,
   calibrateStep: sessionStorage.getItem('k2mt-calibrate'), errors: []};
 const gated = [];  // [button, need] pairs, enabled by updateUi()
 let showCurrent = () => {};  // the compare form's "now" hint, set by buildTests()
@@ -224,6 +224,9 @@ function blocker(need) {
   if (need.includes('move') && ![...'xy'].every(a => homed.includes(a))) {
     return 'home X and Y first';
   }
+  if (need.includes('zhomed') && !homed.includes('z')) {
+    return 'home all axes first, with the bed clear: the resonance test moves to its probe point';
+  }
   if (need.includes('api') && !S.api) return 'needs Kalico\'s motor parameter API (PR #121)';
   if (need.includes('write')) return apiProblem();
   return null;
@@ -380,7 +383,7 @@ async function fetchJson(path) {
   }
 }
 // the stock values (the motors' RAM saved before this tool first changed
-// anything) and the newest verification
+// anything), the newest verification and the newest resonance test
 async function loadSaved() {
   S.stock = {};
   for (const a of ['x', 'y']) {
@@ -388,10 +391,15 @@ async function loadSaved() {
       S.stock[a] = ((await fetchJson(DATA + '/stock-' + a + '.json')) || {params: {}}).params.ram || null;
     }
   }
-  S.verify = null;
-  for (const f of S.reports.filter(f => /^(verify|auto)-.*\.json$/.test(f.filename)).slice(0, 6)) {
+  S.verify = S.resonance = null;
+  for (const f of S.reports.filter(f => /^(verify|auto|resonance)-.*\.json$/.test(f.filename)).slice(0, 8)) {
+    if (S.verify && S.resonance) break;
     const r = await fetchJson(DATA + '/reports/' + f.filename);
-    if (r && r.motors) { S.verify = Object.assign(verifyPart(r), {name: f.filename}); break; }
+    if (!r) continue;
+    if (!S.verify && r.motors) S.verify = Object.assign(verifyPart(r), {name: f.filename});
+    if (!S.resonance && r.resonance && r.resonance.axes) {
+      S.resonance = Object.assign({}, r.resonance, {name: f.filename, created: r.created});
+    }
   }
 }
 // the verification of a report: a verify report itself, or the last part of
@@ -453,6 +461,26 @@ async function verifyDialog() {
       ' SPEEDS=' + speeds.value.replace(/\s/g, ''));
   }
 }
+// -- the resonance test -------------------------------------------------------
+async function resonanceDialog() {
+  const pairs = num('pairs', 2, {min: 1, max: 4});
+  const est = h('span', {class: 'dim'});
+  // measured on the reference printer: about 4 minutes per turn on X and Y
+  pairs.oninput = pairs.onchange = () => { est.textContent = 'about ' + pairs.value * 8 + ' minutes'; };
+  pairs.oninput();
+  if (await confirmDialog('Resonance test: stock values against the values in use', [
+    h('p', {}, 'Runs Klipper\'s resonance test on X and on Y with the stock motor values and with ' +
+      'the values in use, in turns, both motors together. The report shows the two spectra, how ' +
+      'much vibration the configured input shaper leaves with each, the acceleration a shaper ' +
+      'allows for the same vibration left, and the shaper frequency to set if the resonance moved.'),
+    form([['pairs of tests per axis', pairs], ['time', est]]),
+    h('p', {class: 'dim small'}, 'The toolhead goes to the resonance test\'s probe point and Z moves ' +
+      'to its height. Only the motors\' RAM is written; the values in use come back at the end, ' +
+      'also after a stop or a failure. A stop takes effect when the test of the axis under way ' +
+      'ends. The input shaper is not changed.')], 'Start', BED)) {
+    gcode('MOTOR_TUNING_RESONANCE PAIRS=' + pairs.value);
+  }
+}
 // -- the one-click run --------------------------------------------------------
 // as the plugin's AUTO_STEPS: group, parameters, values tried above the base
 const AUTO_STEPS = [['speed loop gain', ['spd_kp'], [0.04, 0.05]],
@@ -476,7 +504,8 @@ async function autoDialog() {
         : h('span', {class: 'dim'}, 'already at the values this run tries: homing check and verification only'));
     }));
     // measured on the reference printer: about 12 s per speed, 25 s per switch, 10 s per homing
-    const s = steps * 2 * 2 * (5 * 12 + 25) + 20 * 10 + ms.length * 3 * 2 * (11 * 12 + 25);
+    const s = steps * 2 * 2 * (5 * 12 + 25) + 20 * 10 + ms.length * 3 * 2 * (11 * 12 + 25) +
+      (zHomed() ? 16 * 60 : 0);
     est.textContent = 'up to about ' + Math.round(s / 60) + ' minutes';
   };
   for (const el of [motors, fromStock]) el.oninput = el.onchange = update;
@@ -493,12 +522,17 @@ async function autoDialog() {
       h('li', {}, h('b', {}, 'Save. '), 'The kept values go into [motor_control], after a dated copy of ' +
         'that file.'),
       h('li', {}, h('b', {}, 'Verification. '), 'Stock values against the new ones: the before and after ' +
-        'report on the Overview.')),
+        'report on the Overview.'),
+      h('li', {}, h('b', {}, 'Resonance test. '), zHomed() ? 'Klipper\'s resonance test on X and Y, stock ' +
+        'values against the new ones: what the new values mean for input shaping, and the shaper ' +
+        'frequency to set if a resonance moved.' : h('span', {class: 'worse'}, 'Skipped: Z is not ' +
+        'homed. Home all axes first to have it, or run it later from the Overview.'))),
     form([['motors', motors], ['start from the stock values', fromStock], ['time', est]]),
     h('div', {}, h('b', {}, 'Steps'), plan),
     h('p', {class: 'dim small'}, 'Only the motor\'s RAM is written, never its flash. A stop or a failure ' +
       'before saving puts the values from before the run back. X and Y are homed after each switch; ' +
-      'Z does not move.')], 'Start', BED)) {
+      'Z moves only when it is homed: to the plugin\'s z_height and to the resonance test\'s height.')],
+  'Start', BED)) {
     gcode('MOTOR_TUNING_AUTO MOTOR=' + motors.value + (fromStock.checked ? ' FROM_STOCK=1' : ''));
   }
 }
@@ -508,6 +542,7 @@ async function homeDialog() {
 }
 
 // -- overview ---------------------------------------------------------------
+const zHomed = () => ((S.status.toolhead || {}).homed_axes || '').includes('z');
 function nextStep() {
   if (!S.connected || S.klippy !== 'ready' || !mt()) return null;
   const mc = S.status.motor_control || {};
@@ -559,6 +594,32 @@ function resultChart(axis) {
     harmonicsPlot(m));
 }
 
+// the newest resonance test in short: per axis the peak, the acceleration a
+// shaper allows and what to do with the configured shaper
+function shapingCard() {
+  const r = S.resonance;
+  const open = e => { e.preventDefault(); showTab('reports'); openReport(r.name); };
+  return h('div', {class: 'card'}, h('h2', {}, 'Resonance and input shaping'),
+    !r ? h('p', {class: 'dim small'}, 'Not measured yet. The motor values move the frame\'s ' +
+      'resonances a little, so a tuning run ends with Klipper\'s resonance test: before and after, ' +
+      'and the shaper frequency to set.')
+      : [h('div', {class: 'dim small'}, 'resonance test ', when(r.created), ' · ',
+        r.same ? 'the motors ran their stock values' : 'stock values against the values in use', ' · ',
+        h('a', {href: '#', onclick: open}, 'details')),
+      h('table', {class: 'compact'}, h('tr', {}, ['axis', 'peak', 'peak height', 'max accel, 1 % left',
+        'input shaper'].map((t, i) => h('th', {class: i && i < 4 ? 'num' : ''}, t))),
+      Object.entries(r.axes).map(([axis, e]) => {
+        const a = e.a, b = e.b, acc = m => m && m.accel[0].max_accel;
+        return h('tr', {}, h('td', {}, axis.toUpperCase()),
+          h('td', {class: 'num'}, a ? fmt(a.peak_hz, 3) + ' → ' : '', fmt(b.peak_hz, 3), ' Hz'),
+          h('td', {class: 'num ' + rtone(ratio(a && a.peak, b.peak), -1)}, a ? pc(ratio(a.peak, b.peak)) : '–'),
+          h('td', {class: 'num ' + rtone(ratio(acc(a), acc(b)), 1)}, acc(b) ? fmt(Math.round(acc(b))) : '–',
+            a && acc(a) && acc(b) ? ' (' + pc(ratio(acc(a), acc(b))) + ')' : ''),
+          h('td', {class: e.proposal ? 'worse' : ''}, shaperAdvice(axis, e)));
+      }))],
+    h('div', {class: 'row'}, button('Resonance test…', resonanceDialog, 'move write zhomed')));
+}
+
 function settingsCard() {
   const mc = S.status.motor_control || {};
   const status = a => {
@@ -597,14 +658,15 @@ function renderOverview() {
       button('Home X and Y…', homeDialog, 'idle'),
       button('Read parameters', () => gcode('MOTOR_PARAM_DUMP AXIS=XY'), 'idle api'),
       button('Save a backup', () => gcode('MOTOR_TUNING_BACKUP'), 'idle write')),
-    h('p', {class: 'dim small'}, 'Tune automatically: tuning, homing check, save and verification ' +
-      'in one run. Verify: only the stock values against the values in use, the result shown ' +
+    h('p', {class: 'dim small'}, 'Tune automatically: tuning, homing check, save, verification and ' +
+      'resonance test in one run. Verify: only the stock values against the values in use, the result shown ' +
       'above. Change values in Parameters; search limits and check homing in Tests.'),
     apiProblem() && h('p', {class: 'small worse'}, 'Parameter writes: ' + apiProblem() + '.'));
   $('tab-overview').replaceChildren(
     next ? h('div', {class: 'card next'}, next) : '',
     h('div', {class: 'grid'}, resultTile('x'), resultTile('y')),
     h('div', {class: 'grid'}, resultChart('x'), resultChart('y')),
+    shapingCard(),
     h('div', {class: 'grid'}, settingsCard(), actions));
   updateUi();
 }
@@ -854,7 +916,12 @@ function buildTests() {
           ? ' EXPERIMENTAL=1' : ''));
       }
     }, 'move write'));
-  $('tab-tests').replaceChildren(h('div', {class: 'grid'}, sweep, homing, limits, compare),
+  const res = h('div', {class: 'card'}, h('h2', {}, 'Resonance and input shaping'),
+    h('p', {class: 'dim small'}, 'Klipper\'s resonance test on X and Y with the stock values and the ' +
+      'values in use, in turns: the two spectra, the vibration the configured input shaper leaves, ' +
+      'the acceleration a shaper allows and the shaper frequency to set. Needs every axis homed.'),
+    button('Resonance test…', resonanceDialog, 'move write zhomed', 'primary'));
+  $('tab-tests').replaceChildren(h('div', {class: 'grid'}, sweep, homing, res, limits, compare),
     h('details', {class: 'card'}, h('summary', {}, 'Older methods: measurement by strokes, ' +
       'automatic calibration (first version)'), h('div', {class: 'grid'}, measure, calibrate)));
   showNow();
@@ -1007,7 +1074,7 @@ function legend(items) {
 }
 // lines against speed on a log axis. o: {series: [{name, color, dash, points}],
 // fill: [i, j] shades between two series, mark: {x, y, text}, log: log y axis,
-// yLabel, xLabel}
+// linearX: a linear x axis and no dots, for spectra, yLabel, xLabel}
 function plot(o) {
   const W = 480, H = 250, L = 50, R = 14, T = 14, B = 42;
   const ok = p => p.y != null && p.x > 0 && (!o.log || p.y > 0);
@@ -1015,7 +1082,8 @@ function plot(o) {
   const pts = o.series.flatMap(q => q.points);
   if (!pts.length) return h('p', {class: 'dim'}, 'no data');
   const xs = [...new Set(pts.map(p => p.x))].sort((a, b) => a - b);
-  const x0 = Math.log(xs[0]), x1 = Math.log(xs[xs.length - 1]);
+  const fx = o.linearX ? v => v : Math.log;
+  const x0 = fx(xs[0]), x1 = fx(xs[xs.length - 1]);
   const top = Math.max(...pts.map(p => p.y));
   const yMax = o.log ? [1, 2, 5, 10].map(m => m * 10 ** Math.floor(Math.log10(top))).find(v => v >= top * 0.999)
     : niceMax(Math.max(...pts.map(p => p.y)));
@@ -1023,7 +1091,7 @@ function plot(o) {
   const decades = Math.round(Math.log10(yMax / yMin || 10));
   const yTicks = o.log ? [...Array(decades + 1).keys()].flatMap(i => (decades > 3 ? [1] : [1, 2, 5])
     .map(m => +(m * yMin * 10 ** i).toPrecision(3))).filter(v => v <= yMax) : niceTicks(0, yMax);
-  const X = v => L + (x1 === x0 ? 0.5 : (Math.log(v) - x0) / (x1 - x0)) * (W - L - R);
+  const X = v => L + (x1 === x0 ? 0.5 : (fx(v) - x0) / (x1 - x0)) * (W - L - R);
   const Y = o.log ? v => T + (1 - Math.log(v / yMin) / Math.log(yMax / yMin)) * (H - T - B)
     : v => T + (1 - v / yMax) * (H - T - B);
   const line = q => q.points.map(p => X(p.x).toFixed(1) + ',' + Y(p.y).toFixed(1));
@@ -1040,7 +1108,8 @@ function plot(o) {
     s('svg', {viewBox: `0 0 ${W} ${H}`, width: '100%'},
       yTicks.map(v => s('g', {}, s('line', {x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: 'grid'}),
         s('text', {x: L - 6, y: Y(v) + 4, 'text-anchor': 'end'}, fmt(v, 3)))),
-      xs.map(v => s('text', {x: X(v), y: H - B + 15, 'text-anchor': 'middle'}, fmt(v))),
+      (o.linearX ? niceTicks(xs[0], xs[xs.length - 1], 8) : xs).map(v =>
+        s('text', {x: X(v), y: H - B + 15, 'text-anchor': 'middle'}, fmt(v))),
       s('line', {x1: L, x2: W - R, y1: H - B, y2: H - B, class: 'axis'}),
       s('text', {x: (L + W - R) / 2, y: H - 6, 'text-anchor': 'middle'}, o.xLabel),
       s('text', {x: 12, y: (T + H - B) / 2, 'text-anchor': 'middle',
@@ -1048,7 +1117,7 @@ function plot(o) {
       area,
       o.series.map(q => s('g', {}, s('polyline', Object.assign({fill: 'none', stroke: q.color,
         'stroke-width': 2, points: line(q).join(' ')}, q.dash ? {'stroke-dasharray': '5 4'} : {})),
-      q.dash ? null : q.points.map(p =>
+      q.dash || o.linearX ? null : q.points.map(p =>
         s('circle', {cx: X(p.x), cy: Y(p.y), r: 3, fill: q.color})))),
       o.mark ? s('text', {x: X(o.mark.x) + 6, y: Y(o.mark.y) - 8, class: 'mark',
         'text-anchor': X(o.mark.x) > W - 120 ? 'end' : 'start'}, o.mark.text) : null));
@@ -1094,7 +1163,7 @@ function harmonicsPlot(m) {
 }
 
 // -- reports ------------------------------------------------------------------
-const KINDS = {auto: 'Automatic tuning', verify: 'Verification', sweep: 'Speed sweep', homing: 'Homing check',
+const KINDS = {auto: 'Automatic tuning', verify: 'Verification', resonance: 'Resonance test', sweep: 'Speed sweep', homing: 'Homing check',
   limits: 'Limit search', measure: 'Measurement', compare: 'Comparison', calibrate: 'Calibration'};
 const reportView_ = {kind: ''};
 function renderReports() {
@@ -1138,7 +1207,7 @@ function reportView(r, name) {
       button('Print / save as PDF', () => window.print(), null, 'small')));
   const body = {measure: measureView, sweep: sweepView, homing: homingView, limits: limitsView,
     compare: compareView, verify: r.motors ? verifyView : compareView, calibrate: calibrateView,
-    auto: autoView}[r.kind];
+    auto: autoView, resonance: q => resonanceView(q.resonance)}[r.kind];
   return [head, body ? body(r) : h('pre', {}, JSON.stringify(r, null, 1))];
 }
 
@@ -1174,7 +1243,92 @@ function autoView(r) {
     Object.keys(r.saved || {}).length ? Object.entries(r.saved).map(([m, s]) => h('p', {class: 'small'},
       'motor ' + m.toUpperCase() + ': ', vals(s.values), h('span', {class: 'dim'}, ' · previous file ', s.config_backup)))
       : h('p', {class: 'dim small'}, r.complete ? 'nothing changed' : 'nothing')),
-  r.motors ? verifyView(verifyPart(r)) : ''];
+  r.motors ? verifyView(verifyPart(r)) : '', r.resonance ? resonanceView(r.resonance) : ''];
+}
+
+// -- resonance and input shaping ------------------------------------------------
+const ratio = (a, b) => a && b ? b / a - 1 : null;
+// a change without an interval: clear only beyond the 4 % two tests differ by
+const rtone = (c, good) => c == null || Math.abs(c) < 0.04 ? 'flat' : c * good > 0 ? 'better' : 'worse';
+const pct1 = v => v == null ? '–' : (100 * v).toFixed(1) + ' %';
+const shaperName = q => q.type + ' ' + fmt(q.freq) + ' Hz';
+function shaperAdvice(axis, e) {
+  const c = e.b.configured, p = e.proposal;
+  if (!c) return 'none of the known shaper types is set: run SHAPER_CALIBRATE';
+  if (!p) return 'keep ' + shaperName(c) + ' (leaves ' + pct1(c.left) + ')';
+  return 'set shaper_freq_' + axis + ': ' + fmt(p.freq) + ' (' + p.type + ' leaves ' + pct1(p.left) +
+    ' instead of ' + pct1(c.left) + ')';
+}
+function resonanceView(r) {
+  if (r.skipped) {
+    return h('div', {class: 'card'}, h('h2', {}, 'Resonance and input shaping'),
+      h('p', {class: 'dim'}, 'Not measured: ', r.skipped, '. Home all axes with the bed clear and run ' +
+        'the resonance test from the Overview.'));
+  }
+  const tile = (title, big, cls, small) => h('div', {class: 'tile'}, h('div', {class: 'dim small'}, title),
+    h('div', {class: 'big ' + cls}, big), h('div', {class: 'dim small'}, small));
+  const vals = m => Object.keys(r.stock[m]).map(n => h('span', {class: 'chg'}, label(n), ' ',
+    h('b', {}, fmt(r.stock[m][n]), ' → ', fmt(r.now[m][n]))));
+  return [h('div', {class: 'card small'}, h('h2', {}, 'Resonance and input shaping'),
+    h('p', {}, 'Klipper\'s resonance test on X and Y, ', r.same ? r.pairs + ' tests per axis: the motors ' +
+      'run their stock values, so there is nothing to compare.' : r.pairs + ' tests per axis with the ' +
+      'stock values and ' + r.pairs + ' with the values in use, in turns (' + r.order.split('').map(c =>
+      c === 'a' ? 'stock' : 'in use').join(', ') + '), both motors together: on a CoreXY each axis ' +
+      'moves both.'),
+    r.same ? '' : ['x', 'y'].map(m => h('p', {}, 'motor ' + m.toUpperCase() + ': ',
+      vals(m).length ? vals(m) : h('span', {class: 'dim'}, 'stock values'))),
+    h('p', {class: 'dim'}, 'Vibration left: the share of the resonances that a shaper does not remove, ' +
+      'as SHAPER_CALIBRATE works it out. Max acceleration: the highest that Klipper suggests for a ' +
+      'shaper leaving that share, whatever its type; it compares the two sets of motor values and is ' +
+      'not a limit of the printer. Changes under 4 % are within what two tests differ by.')),
+  Object.entries(r.axes).map(([axis, e]) => {
+    const a = e.a, b = e.b, c = b.configured;
+    const acc = (m, i) => m && m.accel[i].max_accel;
+    const top = Math.max(...(a || b).spectrum.psd) / 100;
+    const line = (m, name, color) => m && {name, color, points: m.spectrum.freq.map((f, i) =>
+      ({x: f, y: m.spectrum.psd[i] / top}))};
+    const row = (name, get, f, good) => h('tr', {}, h('td', {}, name),
+      h('td', {class: 'num'}, a ? f(get(a)) : '–'), h('td', {class: 'num'}, f(get(b))),
+      h('td', {class: 'num ' + (good ? rtone(ratio(a && get(a), get(b)), good) : '')},
+        good && a ? pc(ratio(get(a), get(b))) : ''));
+    const int = v => v == null ? '–' : fmt(Math.round(v));
+    const p = e.proposal;
+    return h('div', {class: 'card'}, h('h2', {}, axis.toUpperCase() + ' axis'),
+      h('div', {class: 'tiles'},
+        tile('Resonance peak', fmt(b.peak_hz, 3) + ' Hz', 'flat', a ? 'stock ' + fmt(a.peak_hz, 3) +
+          ' Hz · height ' + pc(ratio(a.peak, b.peak)) : 'stock values'),
+        a && tile('Vibration, whole band', pc(ratio(a.band, b.band)), rtone(ratio(a.band, b.band), -1),
+          'area under the spectrum, in use against stock'),
+        a && tile('Max acceleration, 1 % left', pc(ratio(acc(a, 0), acc(b, 0))),
+          rtone(ratio(acc(a, 0), acc(b, 0)), 1), int(acc(a, 0)) + ' → ' + int(acc(b, 0)) + ' mm/s²'),
+        !a && tile('Max acceleration, 1 % left', int(acc(b, 0)), 'flat', 'mm/s²'),
+        c && tile('Left by ' + shaperName(c), pct1(c.left), c.left > 0.01 ? 'worse' : 'better',
+          a ? 'with the stock values ' + pct1(a.configured.left) : 'the configured shaper')),
+      h('p', {class: p ? 'worse' : 'better'}, h('b', {}, 'Input shaper: '), shaperAdvice(axis, e),
+        p ? [h('span', {class: 'dim small'}, ' · until the next restart: '),
+          button('Try ' + fmt(p.freq) + ' Hz now', () => gcode('SET_INPUT_SHAPER SHAPER_FREQ_' +
+            axis.toUpperCase() + '=' + p.freq), 'idle', 'small')] : ''),
+      p ? h('p', {class: 'dim small'}, 'To keep it, set shaper_freq_' + axis + ': ' + fmt(p.freq) +
+        ' in [input_shaper] of the printer\'s configuration and restart Klipper. The type stays ' +
+        c.type + '.') : '',
+      h('h3', {}, 'Spectrum'),
+      plot({series: [line(a, 'stock', C_STOCK), line(b, 'in use', C_NOW)].filter(Boolean),
+        linearX: true, yLabel: 'vibration [% of the ' + (a ? 'stock' : 'highest') + ' peak]', xLabel: 'frequency [Hz]'}),
+      h('details', {}, h('summary', {}, 'Table'),
+        h('table', {class: 'compact'}, h('tr', {}, ['', 'stock', 'in use', 'change'].map((t, i) =>
+          h('th', {class: i ? 'num' : ''}, t))),
+        row('resonance peak [Hz]', m => m.peak_hz, v => fmt(v, 3)),
+        row('peak height', m => m.peak, int, -1),
+        row('vibration, whole band', m => m.band, int, -1),
+        c && row('left by ' + shaperName(c), m => m.configured.left, pct1),
+        c && row('best frequency for ' + c.type + ' [Hz]', m => m.fit.freq, v => fmt(v)),
+        c && row('left at that frequency', m => m.fit.left, pct1),
+        b.accel.map((q, i) => row('max accel, ' + 100 * q.level + ' % left [mm/s²]', m => acc(m, i), int, 1)),
+        b.accel.map((q, i) => row('… with the shaper', m => m.accel[i].type ? shaperName(m.accel[i]) : null,
+          v => v || '–'))),
+        h('p', {class: 'dim small'}, 'Peak of each test: ', e.runs.map(q => (q.side === 'a' ? 'stock ' :
+          'in use ') + fmt(q.peak_hz, 3) + ' Hz').join(' · '))));
+  })];
 }
 
 function verifyView(r) {

@@ -304,7 +304,7 @@ instead, three times each way.
 
 | Test | Fixed | Stepped | Hard cap |
 |---|---|---|---|
-| velocity | acceleration as configured | path speed from 300 mm/s in steps of 50 | 1000 mm/s path and 1200 mm/s at any single motor (188 rad/s, 60 % of the controller's over-speed trip) |
+| velocity | acceleration as configured | path speed from 300 mm/s in steps of 50 | 900 mm/s path and 900 mm/s at any single motor (141 rad/s; 1000 and 1200 until 2026-12-24, when the drives were found out of voltage at 1000) |
 | acceleration | 600 mm/s, so the acceleration phase lasts at least 15 ms and can be measured | from 5000 mm/s² in steps of 2500 | 40000 mm/s² |
 | square corner velocity | 150 mm/s, acceleration as configured, a 90° corner | from 5 mm/s in steps of 2.5 | 25 mm/s |
 

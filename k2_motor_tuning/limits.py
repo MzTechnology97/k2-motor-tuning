@@ -4,7 +4,7 @@
 
 # test: (first step, step, hard cap, unit)
 TESTS = {
-    "velocity": (300.0, 50.0, 1000.0, "mm/s"),
+    "velocity": (300.0, 50.0, 900.0, "mm/s"),
     "accel": (5000.0, 2500.0, 40000.0, "mm/s^2"),
     "scv": (5.0, 2.5, 25.0, "mm/s"),
 }

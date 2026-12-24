@@ -44,8 +44,48 @@ Read from the controllers (their own amperes; the measurement spans about
 
 So the configured limits (800 mm/s, 20000 mm/s²) use about a fifth of the
 measurable range. Homing after every step of this climb found the endstops
-within 0.03 mm: no belt tooth skipped. Nothing above 800 mm/s or
-30000 mm/s² has been tried.
+within 0.03 mm: no belt tooth skipped.
+
+## Where the motors stop following: speed, not torque
+
+On 2026-12-24 the climb went on with the kept values, 100 mm free beyond
+both ends of every stroke, a homing check after every step and a stop at
+1.5 A. "Belt" is the speed at the faster motor: the path speed on X or Y,
+1.41 times the path speed on a 45 degree diagonal. "Asked" is the largest
+current the speed loop asks for, "measured" the largest one that flows.
+
+| Move | Belt | Asked | Measured |
+|---|---|---|---|
+| X, 800 mm/s, 40000 mm/s² | 800 | 0.38 A | 0.37 A |
+| Y, 800 mm/s, 40000 mm/s² | 800 | 0.49 A | 0.51 A |
+| X, 900 mm/s, 30000 mm/s² | 900 | 0.39 A | 0.34 A |
+| Y, 900 mm/s, 30000 mm/s² | 900 | 0.47 A | 0.50 A |
+| diagonals, 636 mm/s, 40000 mm/s² | 900 | 0.55 to 0.57 A | 0.54 A |
+| X, 1000 mm/s, 30000 mm/s² | 1000 | 0.37 A | 0.43 A |
+| X, 1000 mm/s, 40000 mm/s² | 1000 | **0.83 A** | 0.45 A |
+| diagonal of motor x, 700 mm/s, 40000 mm/s² | 990 | **1.94 A** | 0.55 A |
+| Y, 1000 mm/s, 30000 mm/s² | 1000 | **1.71 A** | 0.46 A |
+
+Up to 900 mm/s of belt the current follows what is asked, at 40000 mm/s²
+too, with two thirds of the measurable range to spare. At 1000 the speed
+loop asks for up to four times the current that flows and the motor
+overshoots its speed by up to 8 %: the drive has no voltage left to push the
+current in. The field current says the same: zero at 566 mm/s of belt,
+-0.05 A at 792, -0.21 A at 900, while the supply stays at 24.1 to 24.4 V.
+The firmware's own motor constant puts the limit at the same place: 24 V
+over the square root of three, divided by 0.0987 V·s/rad, is 140 rad/s or
+890 mm/s of belt.
+
+No fault, no warning, and the endstops stayed within 0.08 mm of the first
+homing. The climb stopped there; 1000 mm/s on the Y diagonal and anything
+faster was not tried. No gain can move this limit, only a higher supply
+voltage or another motor.
+
+What it means for a printer configuration: acceleration up to 40000 mm/s² is
+no problem for the motors (ringing is another matter), and a `max_velocity`
+of 800 is safe along X and Y only. On a 45 degree travel the motors reach
+their limit at 636 mm/s, so a travel speed of 600 mm/s holds in every
+direction.
 
 ## The plugin's acceleration search
 
@@ -331,7 +371,6 @@ electrical order: an offset error does not produce it.
   values in use and 1.2 % with stock. No part printed with it yet.
 - Why the current needed to accelerate is three to five times lower than the
   mass and the controller's plant gain suggest.
-- The limits above 800 mm/s and 30000 mm/s².
 - The worn pulleys of this printer may shape some of these results.
 
 ## What this means for the plugin

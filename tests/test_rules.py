@@ -101,7 +101,7 @@ def test_guards():
 
 def test_step_values():
     assert limits.step_values("velocity")[:3] == [300, 350, 400]
-    assert limits.step_values("velocity")[-1] == 1000
+    assert limits.step_values("velocity")[-1] == 900
     assert limits.step_values("scv", 5, 10) == [5, 7.5, 10]
     with pytest.raises(ValueError):
         limits.step_values("accel", 5000, 50000)

@@ -15,7 +15,9 @@ _S = math.sqrt(0.5)
 DIRECTIONS = {"x": (1.0, 0.0), "y": (0.0, 1.0),
               "mx": (_S, -_S), "my": (_S, _S)}
 MOTOR_DIRECTION = {"x": "mx", "y": "my"}
-MOTOR_SPEED_CAP = 1200.0          # mm/s of belt at any single motor
+# mm/s of belt at any single motor. At 24 V the drives run out of voltage
+# between 900 and 1000: measured with telemetry, 2026-12-24.
+MOTOR_SPEED_CAP = 900.0
 
 EDGE = 0.010          # windows start this long after a commanded change
 RING_TIME = 0.200     # "after acceleration", "after stop", "after corner"

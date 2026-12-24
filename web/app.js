@@ -841,7 +841,7 @@ function buildTests() {
     h('p', {class: 'dim small'}, 'Steps a limit up until a check fails: a motor fault or warning, ' +
       'measured acceleration below 90 % of the commanded one, vibration three times the first ' +
       'step, lost samples, a controller above 90 °C. Recommends 85 % of the last pass. Caps: ' +
-      '1000 mm/s path, 1200 mm/s at a motor, 40000 mm/s², 25 mm/s corner. Start with a small ' +
+      '900 mm/s path, 900 mm/s at a motor, 40000 mm/s², 25 mm/s corner. Start with a small ' +
       'range: the motors\' tracking error is not readable, so a step can still end in a motor ' +
       'fault, which shuts Klipper down.'),
     form([['test', test], ['start (empty: default)', start], ['end (empty: cap)', end],

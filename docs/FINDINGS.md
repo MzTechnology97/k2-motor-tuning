@@ -326,7 +326,9 @@ electrical order: an offset error does not produce it.
 - Homing with these gains on a cold printer. A failed `G28` is a failed
   print start, so this matters more than any number above.
 - Any effect on a printed part, beyond one vase cube with unchanged corners.
-  The Y shaper on this printer is still the October one.
+  The Y shaper on this printer went from MZV 40.0 to 43.2 Hz on 2026-12-24;
+  with it `MOTOR_TUNING_RESONANCE` measured 0.6 % of vibration left with the
+  values in use and 1.2 % with stock. No part printed with it yet.
 - Why the current needed to accelerate is three to five times lower than the
   mass and the controller's plant gain suggest.
 - The limits above 800 mm/s and 30000 mm/s².
